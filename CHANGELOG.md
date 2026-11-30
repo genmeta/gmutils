@@ -1,6 +1,11 @@
 # Changelog
 
-## [0.9.2-preview.3] - Unreleased
+## [0.9.2] - 2026-11-30
+
+- Release the command-line tools from 0.9.2-preview.3 with Jade 0.1.2. Jade builds WAZ v2 packages, signs them at publication, and serves local previews from versioned App directories. Standard App URLs omit the leading `std/` segment.
+- Publish the matching stable utility crates for access (0.5.1), curl (0.8.1), discover (0.5.1), identity (0.5.2) and nslookup (0.6.1).
+
+## [0.9.2-preview.3] - 2026-11-24
 
 - Use standard App URLs without the leading `std/` segment.
 - Publish Jade previews directly to versioned App directories and roll back links owned by older previews.
