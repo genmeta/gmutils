@@ -5,13 +5,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-use webc::v3::{
-    SignatureAlgorithm, Timestamps,
-    write::{DirEntry, Directory, FileEntry, Writer},
-};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -144,7 +138,7 @@ pub(crate) async fn build_files(
     output: &Path,
 ) -> crate::error::Result<BTreeMap<String, Vec<u8>>> {
     use crate::error::Error;
-    let (wapm, annotation) = config.metadata(author)?;
+    let mut manifest = config.release_manifest(author);
     if config.backend.is_some()
         && crate::identity::is_standard_author(author)
         && !config.package.name.starts_with("std/")
@@ -156,7 +150,7 @@ pub(crate) async fn build_files(
         .hint("Use the complete std/ package name in jade.toml and its dependency declarations."));
     }
 
-    validate_metadata(&wapm, &annotation, config.backend.is_some())
+    validate_metadata(&manifest, config.backend.is_some())
         .map_err(|e| Error::new("E_CONFIG_INVALID", e))?;
     let name = &config.package.name;
     let version = &config.package.version;
@@ -175,7 +169,7 @@ pub(crate) async fn build_files(
         None => Vec::new(),
     };
     if !backend.is_empty() {
-        crate::project::validate_component(&backend, version, author, name)?;
+        crate::project::validate_component(&backend, version, author)?;
     }
     let parent = output
         .parent()
@@ -223,33 +217,35 @@ pub(crate) async fn build_files(
         project.join("CHANGELOG.md"),
         project.join("docs"),
     ]);
-    let content = directory
-        .as_ref()
-        .map(|directory| {
-            public_directory(
-                directory,
-                "",
-                &mut count,
-                &mut remaining,
-                0,
-                &excluded_content,
-            )
-        })
-        .transpose()
+    let mut files = BTreeMap::new();
+    if !backend.is_empty() {
+        let path = format!("wasm/{name}.wasm");
+        manifest["wasm"] = path.clone().into();
+        files.insert(path, backend);
+        count += 1;
+    }
+    if let Some(directory) = directory {
+        manifest["web"] = "web".into();
+        collect_frontend(
+            &directory,
+            "web",
+            &mut files,
+            &mut count,
+            &mut remaining,
+            0,
+            &excluded_content,
+        )
         .map_err(|e| Error::new("E_ARTIFACT_INVALID", e))?;
-    let mut files = assemble_files(&wapm, &annotation, &backend, content, None)
-        .map_err(|e| Error::new("E_ARTIFACT_INVALID", e))?;
+    }
     let docs = project.join("docs");
     if docs.try_exists()? {
         collect_manuals(&docs, &mut files, &mut count, &mut remaining)
             .map_err(|e| Error::new("E_ARTIFACT_INVALID", e))?;
     }
-    let mut manifest =
-        crate::archive::waz_manifest(&files).map_err(|e| Error::new("E_ARTIFACT_INVALID", e))?;
     // Preserve an unambiguous spelling if the short name itself ends in the identity suffix.
     let short_author = author
-        .strip_suffix(dhttp_home::DHTTP_SUFFIX)
-        .filter(|name| !name.ends_with(dhttp_home::DHTTP_SUFFIX))
+        .strip_suffix(genmeta_identity::home::DHTTP_SUFFIX)
+        .filter(|name| !name.ends_with(genmeta_identity::home::DHTTP_SUFFIX))
         .unwrap_or(author);
     manifest["package"]["author"] = short_author.into();
     if files.contains_key("docs/manual.md") {
@@ -266,47 +262,10 @@ pub(crate) async fn build_files(
             .map_err(|e| Error::new("E_ARTIFACT_INVALID", e))?
             .into_bytes(),
     );
-    Ok(files)
-}
-
-fn assemble_files(
-    wapm: &Value,
-    annotation: &Value,
-    backend: &[u8],
-    content: Option<Directory<'static>>,
-    documents: Option<Directory<'static>>,
-) -> Result<BTreeMap<String, Vec<u8>>> {
-    let has_frontend = content.is_some();
-    let mut manifest: webc::metadata::Manifest = serde_json::from_value(json!({
-        "package":{"wapm":wapm,"pishoo":annotation,"fs":if has_frontend {json!([{"volume_name":"public","mount_path":"/public"}])} else {json!([])}},
-        "atoms":{"backend":{"kind":"https://webc.org/kind/wasm","signature":format!("sha256:{}",STANDARD.encode(Sha256::digest(backend)))}}
-    }))?;
-    if backend.is_empty() {
-        manifest.atoms.clear();
-    }
-    let atoms = || -> Result<_> {
-        Ok(if backend.is_empty() {
-            BTreeMap::new()
-        } else {
-            BTreeMap::from([(
-                "backend".parse()?,
-                FileEntry::borrowed(backend, Timestamps::default()),
-            )])
-        })
-    };
-    let mut writer = Writer::default()
-        .write_manifest(&manifest)?
-        .write_atoms(atoms()?)?;
-    if let Some(content) = content {
-        writer.write_volume("public", content)?;
-    }
-    if let Some(documents) = documents {
-        writer.write_volume("metadata", documents)?;
-    }
-    let unsigned = writer.finish(SignatureAlgorithm::None)?;
-    let container = webc::Container::from_bytes_and_version(unsigned.clone(), webc::Version::V3)?;
-    let files = crate::archive::waz_export(&container)
-        .map_err(|error| -> Box<dyn std::error::Error> { error })?;
+    let document =
+        crate::archive::waz_manifest(&files).map_err(|e| Error::new("E_ARTIFACT_INVALID", e))?;
+    crate::archive::waz_layout(&files, &document)
+        .map_err(|e| Error::new("E_ARTIFACT_INVALID", e))?;
     Ok(files)
 }
 
@@ -514,7 +473,7 @@ fn valid_version(value: &str) -> bool {
 
 pub(super) fn valid_id(id: &str) -> bool {
     id.split_once('/').is_some_and(|(publisher, name)| {
-        dhttp_home::normalize_name(publisher).as_deref() == Some(publisher)
+        genmeta_identity::home::normalize_name(publisher).as_deref() == Some(publisher)
             && name.len() <= 63
             && name.split('/').all(|segment| {
                 segment
@@ -528,23 +487,41 @@ pub(super) fn valid_id(id: &str) -> bool {
     })
 }
 
-pub(crate) fn validate_metadata(wapm: &Value, annotation: &Value, has_backend: bool) -> Result<()> {
-    let id = text(wapm, "name")?;
-    if !valid_id(id) {
+pub(crate) fn validate_metadata(manifest: &Value, has_backend: bool) -> Result<()> {
+    let package = &manifest["package"];
+    if package.as_object().is_none_or(|fields| {
+        fields.keys().any(|key| {
+            !matches!(
+                key.as_str(),
+                "author"
+                    | "name"
+                    | "version"
+                    | "title"
+                    | "description"
+                    | "license"
+                    | "release-notes"
+                    | "repository"
+            )
+        })
+    }) {
+        return Err("unknown WAZ package field or missing package table".into());
+    }
+    let author = text(package, "author")?;
+    let name = text(package, "name")?;
+    if author.contains('/') || !valid_id(&format!("{author}/{name}")) {
         return Err("invalid normalized author/name".into());
     }
-    let (author, name) = id.split_once('/').unwrap();
     if name == "std"
         || (name == "app" && !crate::identity::is_standard_author(author) && has_backend)
     {
         return Err("package name conflicts with a host namespace".into());
     }
-    if !valid_version(text(wapm, "version")?) {
+    if !valid_version(text(package, "version")?) {
         return Err("version must be MAJOR.MINOR.PATCH".into());
     }
-    text(wapm, "description")?;
-    text(wapm, "license")?;
-    if let Some(repository) = wapm.get("repository") {
+    text(package, "description")?;
+    text(package, "license")?;
+    if let Some(repository) = package.get("repository") {
         let raw = repository
             .as_str()
             .filter(|s| !s.trim().is_empty())
@@ -572,30 +549,16 @@ pub(crate) fn validate_metadata(wapm: &Value, annotation: &Value, has_backend: b
             );
         }
     }
-    text(annotation, "title")?;
-    text(annotation, "changelog")?;
-    // Ignore legacy host declarations; newly built packages omit the field.
-    if annotation.as_object().is_none_or(|o| {
-        o.keys().any(|k| {
-            !matches!(
-                k.as_str(),
-                "title" | "dependencies" | "changelog" | "entry" | "host" | "docs"
-            )
-        })
-    }) {
-        return Err("unknown package.pishoo field".into());
-    }
-    let deps = annotation["dependencies"]
+    text(package, "title")?;
+    text(package, "release-notes")?;
+    let deps = manifest["dependencies"]
         .as_array()
         .filter(|v| v.len() <= 100)
         .ok_or("dependencies requires an explicit array with at most 100 packages")?;
     let mut ids = HashSet::new();
     for dep in deps {
         let dep_name = text(dep, "name")?;
-        let publisher = dep
-            .get("publisher")
-            .map(|_| text(dep, "publisher"))
-            .transpose()?;
+        let publisher = dep.get("author").map(|_| text(dep, "author")).transpose()?;
         if dep
             .as_object()
             .is_none_or(|o| o.len() != 2 + usize::from(publisher.is_some()))
@@ -606,11 +569,6 @@ pub(crate) fn validate_metadata(wapm: &Value, annotation: &Value, has_backend: b
         {
             return Err("invalid, duplicate or self package dependency".into());
         }
-    }
-    if let Some(entry) = annotation.get("entry")
-        && entry != "/"
-    {
-        return Err("invalid entry".into());
     }
     Ok(())
 }
@@ -758,18 +716,18 @@ fn collect_manuals(
     Ok(())
 }
 
-fn public_directory(
+fn collect_frontend(
     path: &Path,
     relative: &str,
+    files: &mut BTreeMap<String, Vec<u8>>,
     count: &mut usize,
     remaining: &mut usize,
     depth: usize,
     excluded: &[PathBuf],
-) -> Result<Directory<'static>> {
+) -> Result<()> {
     if depth > 32 || std::fs::symlink_metadata(path)?.file_type().is_symlink() {
         return Err("content must contain real directories, depth <= 32".into());
     }
-    let mut children = BTreeMap::new();
     for entry in std::fs::read_dir(path)? {
         let entry = entry?;
         if excluded.contains(&entry.path()) {
@@ -798,25 +756,25 @@ fn public_directory(
         {
             return Err("invalid content file path".into());
         }
-        let item = if kind.is_dir() {
-            DirEntry::Dir(public_directory(
+        if kind.is_dir() {
+            collect_frontend(
                 &entry.path(),
                 &logical,
+                files,
                 count,
                 remaining,
                 depth + 1,
                 excluded,
-            )?)
+            )?;
         } else if kind.is_file() {
             let bytes = read_bounded(&entry.path(), (16 * 1024 * 1024).min(*remaining))?;
             *remaining -= bytes.len();
-            DirEntry::File(FileEntry::owned(bytes, Timestamps::default()))
+            files.insert(logical, bytes);
         } else {
             return Err("content symlinks and special files are unsupported".into());
-        };
-        children.insert(name.parse()?, item);
+        }
     }
-    Ok(Directory::new(children, Timestamps::default()))
+    Ok(())
 }
 
 #[cfg(all(test, windows))]

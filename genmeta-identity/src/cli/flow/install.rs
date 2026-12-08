@@ -84,7 +84,7 @@ pub enum Error {
     UntrustedCertificate { source: rustls::Error },
     #[snafu(display("failed to install validated identity"))]
     SaveIdentity {
-        source: dhttp_home::identity::ssl::SaveIdentityError,
+        source: crate::home::ssl::SaveIdentityError,
     },
 }
 
@@ -97,8 +97,7 @@ pub(crate) fn validate_install(
     expected: &InstallExpectation<'_>,
     key_pem: &str,
 ) -> Result<(), Error> {
-    let verifier =
-        dhttp::trust::dhttp_client_cert_verifier(dhttp::trust::ClientIdentityPolicy::Required);
+    let verifier = crate::endpoint::client_cert_verifier();
     validate_install_with_verifier(detail, expected, key_pem, verifier)
 }
 
@@ -204,20 +203,23 @@ fn validate_install_with_verifier(
 }
 
 pub(crate) async fn validate_and_save(
-    dhttp_home: &dhttp_home::DhttpHome,
+    dhttp_home: &crate::home::DhttpHome,
     detail: &CertificateDetail,
     expected: &InstallExpectation<'_>,
     key_pem: &str,
-    action: dhttp::log::cert::CertificateAction,
+    action: crate::cli::certificate_log::CertificateAction,
 ) -> Result<(), Error> {
     validate_install(detail, expected, key_pem)?;
     let profile = dhttp_home
         .identity_profile((expected.target.borrow()).as_full())
         .expect("validated identity name");
-    profile
-        .save_identity(detail.cert_pem.as_bytes(), key_pem.as_bytes())
-        .await
-        .context(error::SaveIdentitySnafu)?;
+    crate::install_credentials::save_identity(
+        &profile,
+        detail.cert_pem.as_bytes(),
+        key_pem.as_bytes(),
+    )
+    .await
+    .context(error::SaveIdentitySnafu)?;
     if let Err(error) = crate::cli::certificate_log::write_after_commit(&profile, action).await {
         tracing::warn!(
             identity = %profile.name(),

@@ -1,6 +1,6 @@
 use std::str::FromStr;
 
-use clap::{Args, Parser, Subcommand, error::ErrorKind};
+use clap::{Args, Parser, Subcommand, ValueEnum, error::ErrorKind};
 use dhttp_identity::name::DhttpName as Name;
 use snafu::{IntoError, Snafu};
 
@@ -31,9 +31,9 @@ where
 #[derive(Parser, Debug, Clone)]
 #[command(
     version,
-    about = "Manage daccess policies through authenticated DHTTP APIs",
-    override_usage = "genmeta access [OPTIONS] <path> <operation> ...\n       genmeta access [OPTIONS] list [--wide]\n       genmeta access [OPTIONS] remove <path>...",
-    after_help = "Path operations:\n  <path> allow <GRANTEE>    Allow a grantee\n  <path> deny <GRANTEE>     Deny a grantee\n  <path> review <GRANTEE>   Require approval\n  <path> list               List policies at this exact prefix\n  <path> remove <GRANTEE>... | --all\n  <path> clear              Delete all policies at this exact prefix\n\nUse genmeta access <path> <operation> --help for operation options.\n\nExamples:\n  genmeta access /api allow '*?' --method GET\n  genmeta access /api review '**'\n  genmeta access /api list\n  genmeta access /api remove '*?' --method GET\n  genmeta access list --wide\n\nGrantees: a registered contact name, group@issuer, ** (named), ? (anonymous), *? (all).\nPaths are literal API prefixes without queries or wildcards."
+    about = "Manage Pishoo access through authenticated DHTTP APIs",
+    override_usage = "genmeta access [OPTIONS] <path> <operation> ...\n       genmeta access [OPTIONS] list [--wide] [--grantee GRANTEE]\n       genmeta access [OPTIONS] remove <path>...\n       genmeta access [OPTIONS] permission list\n       genmeta access [OPTIONS] review <COMMAND>",
+    after_help = "Path operations:\n  <path> allow <GRANTEE>    Allow a grantee\n  <path> deny <GRANTEE>     Deny a grantee\n  <path> review <GRANTEE>   Require approval\n  <path> list               List policies at this exact prefix\n  <path> remove <GRANTEE>... | --all\n  <path> clear              Delete all policies at this exact prefix\n\nUse genmeta access <path> <operation> --help for operation options.\n\nExamples:\n  genmeta access /api allow '*?' --method GET\n  genmeta access /api review '**'\n  genmeta access /api list\n  genmeta access /api remove '*?' --method GET\n  genmeta access list --wide\n\nGrantees: a registered contact name, ** (named), ? (anonymous), *? (all).\nPaths are literal API prefixes without queries or wildcards."
 )]
 pub struct Options {
     /// Enable debug logs
@@ -67,11 +67,11 @@ pub struct Options {
 }
 
 impl Options {
-    pub(crate) fn home_scope(&self) -> dhttp_home::HomeScope {
+    pub(crate) fn home_scope(&self) -> genmeta_identity::home::HomeScope {
         if self.global {
-            dhttp_home::HomeScope::Global
+            genmeta_identity::home::HomeScope::Global
         } else {
-            dhttp_home::HomeScope::User
+            genmeta_identity::home::HomeScope::User
         }
     }
     pub(crate) fn into_parts(self) -> Result<(Option<Name<'static>>, Command), ParseCommandError> {
@@ -79,12 +79,17 @@ impl Options {
         let command = match self.command {
             CliCommand::List(args) => Command::List {
                 wide: args.wide,
+                grantee: args.grantee,
                 method,
             },
             CliCommand::Remove(args) => Command::RemovePaths {
                 paths: args.paths,
                 method,
             },
+            CliCommand::Permission {
+                command: PermissionCommand::List,
+            } => Command::PermissionList,
+            CliCommand::Review { command } => Command::Review(command),
             CliCommand::Path(arguments) => parse_path_command(arguments, method)?,
         };
         Ok((self.identity.map(|ReportFromStr(value)| value), command))
@@ -99,6 +104,16 @@ enum CliCommand {
     #[command(visible_alias = "rm")]
     /// Delete policies at one or more exact API prefixes
     Remove(GlobalRemove),
+    /// Read the host permission catalog
+    Permission {
+        #[command(subcommand)]
+        command: PermissionCommand,
+    },
+    /// Read or decide access review requests
+    Review {
+        #[command(subcommand)]
+        command: ReviewCommand,
+    },
     #[command(external_subcommand)]
     Path(Vec<String>),
 }
@@ -107,12 +122,54 @@ struct GlobalList {
     /// Show path, method, effect and grantee for every policy
     #[arg(short, long)]
     wide: bool,
+    /// Read only the rules for this grantee
+    #[arg(long, value_parser = parse_grantee)]
+    grantee: Option<String>,
 }
 #[derive(Args, Debug, Clone)]
 struct GlobalRemove {
     /// Literal API prefixes to clear; child prefixes are not removed
     #[arg(required = true, value_parser = parse_api)]
     paths: Vec<String>,
+}
+
+#[derive(Subcommand, Debug, Clone)]
+enum PermissionCommand {
+    /// List the permissions declared by installed packages
+    List,
+}
+
+#[derive(Subcommand, Debug, Clone)]
+pub(crate) enum ReviewCommand {
+    /// List review requests
+    List,
+    /// Read a review receipt
+    Get { id: u64 },
+    /// Allow or deny the request
+    Decide {
+        id: u64,
+        #[arg(value_enum)]
+        decision: ReviewDecision,
+        /// Save the decision as an access rule
+        #[arg(long)]
+        remember: bool,
+    },
+    /// Remove an expired review request
+    Remove { id: u64 },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub(crate) enum ReviewDecision {
+    Allow,
+    Deny,
+}
+impl ReviewDecision {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Allow => "allow",
+            Self::Deny => "deny",
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -122,8 +179,11 @@ pub(crate) enum Command {
     },
     List {
         wide: bool,
+        grantee: Option<String>,
         method: Option<Method>,
     },
+    PermissionList,
+    Review(ReviewCommand),
     RemovePaths {
         paths: Vec<String>,
         method: Option<Method>,
@@ -209,7 +269,8 @@ fn parse_api(input: &str) -> Result<String, String> {
             .split_once('/')
             .map_or((rest, ""), |(host, _)| (host, &rest[host.len()..]));
         if host.ends_with('~') {
-            let host = dhttp_home::normalize_dns_name(host).ok_or("invalid forwarding identity")?;
+            let host = genmeta_identity::home::normalize_dns_name(host)
+                .ok_or("invalid forwarding identity")?;
             return Ok(format!("/std/forward/{host}{tail}"));
         }
     }
@@ -224,10 +285,11 @@ fn parse_grantee(input: &str) -> Result<String, String> {
         if title.is_empty() || title.contains([' ', '*', '?', '~', '@']) {
             return Err("invalid group title".into());
         }
-        let issuer = dhttp_home::normalize_dns_name(issuer).ok_or("invalid group issuer name")?;
+        let issuer = genmeta_identity::home::normalize_dns_name(issuer)
+            .ok_or("invalid group issuer name")?;
         return Ok(format!("{title}@{issuer}"));
     }
-    dhttp_home::normalize_dns_name(input)
+    genmeta_identity::home::normalize_dns_name(input)
         .ok_or_else(|| "invalid contact name; use **, ?, *? or an exact DNS name".into())
 }
 

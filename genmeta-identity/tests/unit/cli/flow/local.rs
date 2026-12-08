@@ -3,7 +3,6 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use dhttp_home::DhttpHome;
 use dhttp_identity::name::DhttpName;
 
 #[cfg(not(windows))]
@@ -13,7 +12,7 @@ use super::{
     LocalIdentityStatus, LocalIdentitySummary, LocalInventoryRoot, build_default_inventory_choices,
     build_inventory, build_renew_inventory_choices, classify_status, is_near_expiry,
 };
-use crate::cli::flow::target::IdentityTarget;
+use crate::{cli::flow::target::IdentityTarget, home::DhttpHome};
 
 const NOW: i64 = 1_794_298_000;
 
@@ -104,9 +103,10 @@ async fn untrusted_local_certificate_is_invalid_before_authentication() {
     let home_path = unique_test_home_path("untrusted-local-certificate");
     let home = DhttpHome::new(home_path);
     let name = DhttpName::try_from("alice.smith").unwrap();
-    home.identity_profile((name.borrow()).as_full())
-        .expect("validated identity name")
-        .save_identity(CHAIN.as_bytes(), KEY.as_bytes())
+    let profile = home
+        .identity_profile((name.borrow()).as_full())
+        .expect("validated identity name");
+    crate::install_credentials::save_identity(&profile, CHAIN.as_bytes(), KEY.as_bytes())
         .await
         .unwrap();
 

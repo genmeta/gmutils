@@ -1,27 +1,28 @@
 use std::{sync::Arc, time::Duration};
 
-use dhttp::resolve::{EndpointAddr, Source};
+use dhttp::AddressBook;
 use futures::{FutureExt, StreamExt, channel::mpsc, stream};
-use qprotocol::{AddressBook, Dock, QuicProtocol, UdpSocket};
+use qdns::{EndpointAddr, Source};
+use qprotocol::{Dock, QuicProtocol, UdpSocket};
 
 use super::wait_for_path;
 
 fn socket(book: &AddressBook) -> Arc<UdpSocket> {
-    let socket = Arc::new(UdpSocket::bind("127.0.0.1:0".parse().unwrap()).unwrap());
-    Dock::global().add(socket.clone()).unwrap();
-    book.insert_inner(&socket, socket.local_addr().unwrap().into())
+    let socket = Dock::global()
+        .use_socket("127.0.0.1:0".parse().unwrap())
         .unwrap();
+    book.add_sock_addr(socket.address());
     socket
 }
 
 fn cleanup(book: &AddressBook, socket: &Arc<UdpSocket>) {
-    book.remove_bound(socket.local_addr().unwrap());
-    Dock::global().remove(socket);
+    book.del_sock_addr(socket.address());
+    Dock::global().recycle(socket.address(), std::io::ErrorKind::NotConnected.into());
 }
 
 fn publish(book: &AddressBook, socket: &Arc<UdpSocket>, endpoint: EndpointAddr) {
     QuicProtocol::global().register(endpoint, socket).unwrap();
-    book.insert_outer(socket, endpoint).unwrap();
+    book.add_endpoint_addr(socket.address(), endpoint).unwrap();
 }
 
 #[tokio::test(start_paused = true)]
@@ -43,7 +44,7 @@ async fn direct_remote_path_does_not_require_a_public_mapping() {
     // Controlled private alias on a live socket, without changing host interfaces.
     let local = EndpointAddr::direct("192.168.215.2:55001".parse().unwrap());
     QuicProtocol::global().register(local, &socket).unwrap();
-    book.insert_inner(&socket, local).unwrap();
+    book.add_endpoint_addr(socket.address(), local).unwrap();
     let peer = EndpointAddr::direct("8.8.4.4:443".parse().unwrap());
     wait_for_path(&book, stream::iter([(Source::System, peer)]).boxed())
         .now_or_never()
@@ -172,9 +173,8 @@ async fn empty_dns_and_unregistered_direct_sockets_fail_without_waiting() {
             .kind(),
         std::io::ErrorKind::NotConnected
     );
-    let socket = UdpSocket::bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    book.insert_inner(&socket, socket.local_addr().unwrap().into())
-        .unwrap();
+    let socket = UdpSocket::bind("127.0.0.1:0".parse().unwrap(), 0).unwrap();
+    book.add_sock_addr(socket.address());
     let peer = EndpointAddr::direct("127.0.0.1:8443".parse().unwrap());
     assert_eq!(
         wait_for_path(&book, stream::iter([(Source::System, peer)]).boxed())

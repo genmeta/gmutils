@@ -3,18 +3,19 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use dhttp_home::{DhttpHome, HomeScope};
-
 use super::{
     RenewPreflight, inventory_targets, renew_not_due_message, renew_not_saved_root_message,
     renew_remote_error, renewal_is_due, stops_automatic_renewal,
 };
-use crate::cli::{
-    Renew,
-    flow::{
-        local::{IdentityUsage, LocalIdentityStatus, LocalIdentitySummary},
-        target::IdentityTarget,
+use crate::{
+    cli::{
+        Renew,
+        flow::{
+            local::{IdentityUsage, LocalIdentityStatus, LocalIdentitySummary},
+            target::IdentityTarget,
+        },
     },
+    home::{DhttpHome, HomeScope},
 };
 
 fn unique_test_home_path(test_name: &str) -> PathBuf {
@@ -64,17 +65,17 @@ async fn developer_home() -> (tempfile::TempDir, DhttpHome) {
     let home = DhttpHome::new(tmp.path().to_path_buf());
     let profile = home.identity_profile("dev.alex.chen.dhttp.net").unwrap();
     // Batch filtering inspects purpose before trust assessment; it must never use this test key online.
-    profile
-        .save_identity(
-            concat!(
-                include_str!("../../../fixtures/code-signing/developer.cert.pem"),
-                include_str!("../../../fixtures/code-signing/code-issuer.cert.pem")
-            )
-            .as_bytes(),
-            include_bytes!("../../../fixtures/code-signing/developer.key.pem"),
+    crate::install_credentials::save_identity(
+        &profile,
+        concat!(
+            include_str!("../../../fixtures/code-signing/developer.cert.pem"),
+            include_str!("../../../fixtures/code-signing/code-issuer.cert.pem")
         )
-        .await
-        .unwrap();
+        .as_bytes(),
+        include_bytes!("../../../fixtures/code-signing/developer.key.pem"),
+    )
+    .await
+    .unwrap();
     (tmp, home)
 }
 
@@ -149,13 +150,13 @@ async fn ordinary_tls_keeps_automatic_renewal_with_separate_signing_credentials(
     let tmp = tempfile::tempdir().unwrap();
     let home = DhttpHome::new(tmp.path().to_path_buf());
     let profile = home.identity_profile("alice.smith.dhttp.net").unwrap();
-    profile
-        .save_identity(
-            include_bytes!("../../../fixtures/install/chain.pem"),
-            include_bytes!("../../../fixtures/install/leaf.key"),
-        )
-        .await
-        .unwrap();
+    crate::install_credentials::save_identity(
+        &profile,
+        include_bytes!("../../../fixtures/install/chain.pem"),
+        include_bytes!("../../../fixtures/install/leaf.key"),
+    )
+    .await
+    .unwrap();
     std::fs::create_dir_all(profile.join("code-signing/1")).unwrap();
     let target = IdentityTarget::parse("alice.smith").unwrap();
     super::super::auto_renew::disable_identity(&home, target.dhttp_name(), "old state")

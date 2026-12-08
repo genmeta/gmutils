@@ -1,5 +1,5 @@
 //! Resolve package authors without loading credentials or storing Jade preferences.
-use dhttp_home::{DhttpHome, HomeScope};
+use genmeta_identity::home::{DhttpHome, HomeScope};
 
 use crate::error::{Error, Result};
 
@@ -8,7 +8,7 @@ pub(crate) fn home() -> Result<DhttpHome> {
 }
 
 pub(crate) fn normalize(name: &str) -> Result<String> {
-    dhttp_home::normalize_name(name).ok_or_else(|| {
+    genmeta_identity::home::normalize_name(name).ok_or_else(|| {
         Error::new(
             "E_CONFIG_INVALID",
             format!("Invalid author identity: {name}"),
@@ -19,7 +19,9 @@ pub(crate) fn normalize(name: &str) -> Result<String> {
 /// Validate an explicitly selected development child without rewriting its name.
 pub(crate) fn developer_name(name: &str) -> Result<String> {
     let name = normalize(name)?;
-    let child = name.strip_suffix(dhttp_home::DHTTP_SUFFIX).unwrap();
+    let child = name
+        .strip_suffix(genmeta_identity::home::DHTTP_SUFFIX)
+        .unwrap();
     if !child
         .strip_prefix("dev.")
         .is_some_and(|root| root.contains('.'))

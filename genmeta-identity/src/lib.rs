@@ -13,7 +13,11 @@ pub mod cert_server;
 #[cfg(feature = "cli")]
 pub mod checkout;
 pub mod code_signing;
+pub mod endpoint;
+pub mod home;
+mod install_credentials;
 pub mod local_identity;
+pub mod network;
 
 /// Render DHTTP identities and links using the trailing tilde shorthand.
 pub fn display_identity(name: &str) -> std::borrow::Cow<'_, str> {
@@ -54,6 +58,11 @@ pub const DEFAULT_DEVICE_NAME: &str = "local device";
 
 pub const DEFAULT_DHTTP_CA_SERVICE: &str = "https://api.genmeta.net";
 pub const DHTTP_CA_SERVICE: &str = bootstrap::DHTTP_CA_SERVICE;
+
+pub const DHTTP_ROOT_CA_DER: &[u8] = match bootstrap::CONFIGURED_ROOT_CA_DER {
+    Some(root) => root,
+    None => dhttp::DHTTP_ROOT_CA_DER,
+};
 
 #[cfg(test)]
 #[path = "../tests/unit/lib.rs"]

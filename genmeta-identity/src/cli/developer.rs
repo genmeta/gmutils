@@ -1,6 +1,5 @@
 use std::io::IsTerminal;
 
-use dhttp_home::DhttpHome;
 use serde_json::{Value, json};
 use snafu::FromString;
 
@@ -11,7 +10,7 @@ use super::{
         progress,
     },
 };
-use crate::{cert_server::CertServer, code_signing};
+use crate::{cert_server::CertServer, code_signing, home::DhttpHome};
 
 pub(super) struct Developer {
     pub name: String,
@@ -29,7 +28,7 @@ fn developer_output(mut value: Value) -> Value {
     for key in ["domain", "root_domain"] {
         if let Some(name) = value[key]
             .as_str()
-            .and_then(|name| name.strip_suffix(dhttp_home::DHTTP_SUFFIX))
+            .and_then(|name| name.strip_suffix(crate::home::DHTTP_SUFFIX))
         {
             value[key] = format!("{name}~").into();
         }
@@ -65,7 +64,7 @@ impl Developer {
         token: &str,
         interactive: bool,
     ) -> Result<Value, Error> {
-        let domain = dhttp_home::normalize_name(&self.name)
+        let domain = crate::home::normalize_name(&self.name)
             .ok_or_else(|| Error::without_source("invalid developer identity".into()))?;
         let subscriptions = progress::run(
             progress::CHECK_DEVELOPER,
@@ -164,13 +163,9 @@ fn local_error(error: snafu::Whatever) -> Error {
 }
 /// Detect the certificate type even after expiry, so renewal never downgrades it.
 pub(super) fn installed_sequence(
-    profile: &dhttp_home::identity::IdentityProfile,
+    profile: &crate::home::IdentityProfile,
 ) -> Result<Option<u32>, Error> {
-    let pem = match std::fs::read(
-        profile
-            .ssl_dir()
-            .join(dhttp_home::identity::ssl::CERT_FILE_NAME),
-    ) {
+    let pem = match std::fs::read(profile.ssl_dir().join(crate::home::ssl::CERT_FILE_NAME)) {
         Ok(pem) => pem,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(Error::without_source(error.to_string())),
@@ -189,7 +184,7 @@ pub(super) fn installed_sequence(
     if !developer {
         return Ok(None);
     }
-    let ski = dhttp_home::certificate::extract_dhttp_subject_key_identifier(&chain)
+    let ski = dhttp_identity::identity::extract_dhttp_subject_key_identifier(&chain)
         .map_err(|e| Error::without_source(e.to_string()))?;
     Ok(Some(ski.chain().sequence().get()))
 }
@@ -232,7 +227,7 @@ fn developer_target(subscriptions: &Value, requested: &str) -> Result<(String, S
     let root = match binding.and_then(|item| item["domain"].as_str()) {
         Some(root) => root,
         None => requested
-            .strip_suffix(dhttp_home::DHTTP_SUFFIX)
+            .strip_suffix(crate::home::DHTTP_SUFFIX)
             .and_then(|name| name.strip_prefix("dev."))
             .filter(|root| root.contains('.'))
             .and_then(|_| requested.strip_prefix("dev."))
@@ -243,8 +238,8 @@ fn developer_target(subscriptions: &Value, requested: &str) -> Result<(String, S
             })?,
     };
     let target = requested.to_owned();
-    if dhttp_home::normalize_name(root).as_deref() != Some(root)
-        || dhttp_home::normalize_name(&target).as_deref() != Some(target.as_str())
+    if crate::home::normalize_name(root).as_deref() != Some(root)
+        || crate::home::normalize_name(&target).as_deref() != Some(target.as_str())
         || target != format!("dev.{root}")
     {
         return Err(Error::without_source("Invalid developer root name".into()));

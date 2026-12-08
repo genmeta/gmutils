@@ -5,7 +5,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use dhttp_home::identity::IdentityProfile;
 use p384::pkcs8::{DecodePrivateKey, EncodePrivateKey, LineEnding};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, UnixTime, pem::PemObject};
 use serde::{Deserialize, Serialize};
@@ -16,6 +15,8 @@ use x509_cert::{
     der::EncodePem,
 };
 
+use crate::home::IdentityProfile;
+
 /// Verify at the caller's trusted time. `now` may be Registry's persisted verified_at.
 /// Optional issuer-signed revocation snapshots are verified separately without issuer requests.
 pub fn verify_chain(
@@ -23,7 +24,7 @@ pub fn verify_chain(
     domain: &str,
     now: UnixTime,
 ) -> Result<(), Whatever> {
-    verify_chain_with_root(chain, domain, now, dhttp::trust::DHTTP_ROOT_CA_DER)
+    verify_chain_with_root(chain, domain, now, crate::DHTTP_ROOT_CA_DER)
 }
 
 /// Validate against an explicitly configured trust anchor; never accept a root from the package.
@@ -106,9 +107,9 @@ pub fn verify_chain_with_root(
             whatever!("developer issuer requires CA:true,pathLen:0 and keyCertSign");
         }
     }
-    let ski = dhttp_home::certificate::extract_dhttp_subject_key_identifier(chain)
+    let ski = dhttp_identity::identity::extract_dhttp_subject_key_identifier(chain)
         .whatever_context("invalid developer SKI")?;
-    if ski.chain().usage() != dhttp_home::certificate::CertificateUsage::ClientAndServer {
+    if ski.chain().usage() != dhttp_identity::certificate::CertificateUsage::ClientAndServer {
         whatever!("developer certificate requires primary kind");
     }
     let root = CertificateDer::from(root);
@@ -190,8 +191,8 @@ pub fn check_local_revocations(
         || crl
             .iter_revoked_certificates()
             .any(|e| e.extensions().iter().any(|x| x.critical))
-        || !dhttp_home::certificate::verify_signature(
-            issuer.public_key().raw,
+        || !dhttp_identity::identity::verify_signature(
+            issuer.public_key().raw.into(),
             crl.tbs_cert_list.as_ref(),
             crl.signature_value.data.as_ref(),
         )
@@ -237,7 +238,7 @@ pub fn verify_status(
         .get(1)
         .map(|c| format!("{:x}", Sha256::digest(c.as_ref())));
     let supplied = parse_chain(&status.cert_pem)?;
-    let ski = dhttp_home::certificate::extract_dhttp_subject_key_identifier(chain)
+    let ski = dhttp_identity::identity::extract_dhttp_subject_key_identifier(chain)
         .whatever_context("invalid developer SKI")?;
     if status.domain != domain
         || status.purpose != "code_signing"
@@ -281,14 +282,14 @@ impl Credentials {
     pub fn validate_transport(&self, domain: &str) -> Result<(), Whatever> {
         self.validate(domain)?;
         let chain = self.chain()?;
-        dhttp::trust::dhttp_client_cert_verifier(dhttp::trust::ClientIdentityPolicy::Required)
+        crate::endpoint::client_cert_verifier()
             .verify_client_cert(&chain[0], &chain[1..], UnixTime::now())
             .whatever_context("developer credentials cannot authenticate a TLS connection")
             .map(|_| ())
     }
 
     pub fn validate(&self, domain: &str) -> Result<(), Whatever> {
-        self.validate_with_root(domain, dhttp::trust::DHTTP_ROOT_CA_DER)
+        self.validate_with_root(domain, crate::DHTTP_ROOT_CA_DER)
     }
     fn validate_with_root(&self, domain: &str, root: &[u8]) -> Result<(), Whatever> {
         let chain = self.chain()?;
@@ -299,8 +300,8 @@ impl Credentials {
         let signature: p384::ecdsa::DerSignature = key.sign(b"genmeta-developer-key-check-v1");
         let (_, cert) = x509_parser::parse_x509_certificate(chain[0].as_ref())
             .whatever_context("invalid developer leaf")?;
-        if !dhttp_home::certificate::verify_signature(
-            cert.public_key().raw,
+        if !dhttp_identity::identity::verify_signature(
+            cert.public_key().raw.into(),
             b"genmeta-developer-key-check-v1",
             signature.as_bytes(),
         )
@@ -414,7 +415,7 @@ fn save_private(path: &Path, bytes: &[u8]) -> Result<(), Whatever> {
 
 /// Load only the installed SSL identity; ordinary TLS certificates fail signing validation.
 pub fn load(profile: &IdentityProfile, sequence: Option<u32>) -> Result<Credentials, Whatever> {
-    load_with_root(profile, sequence, dhttp::trust::DHTTP_ROOT_CA_DER)
+    load_with_root(profile, sequence, crate::DHTTP_ROOT_CA_DER)
 }
 
 fn load_with_root(
@@ -432,7 +433,7 @@ fn load_with_root(
     credentials.validate_with_root(profile.name(), trust_root)?;
     if let Some(sequence) = sequence {
         let chain = credentials.chain()?;
-        let ski = dhttp_home::certificate::extract_dhttp_subject_key_identifier(&chain)
+        let ski = dhttp_identity::identity::extract_dhttp_subject_key_identifier(&chain)
             .whatever_context("invalid developer SKI")?;
         if sequence != ski.chain().sequence().get() {
             whatever!(
@@ -555,7 +556,7 @@ impl Pending {
         profile: &IdentityProfile,
         detail: &crate::cert_server::DeveloperCertificate,
     ) -> Result<(), Whatever> {
-        self.install_with_root(profile, detail, dhttp::trust::DHTTP_ROOT_CA_DER)
+        self.install_with_root(profile, detail, crate::DHTTP_ROOT_CA_DER)
             .await
     }
     async fn install_with_root(
@@ -579,7 +580,7 @@ impl Pending {
         };
         credentials.validate_with_root(profile.name(), root)?;
         let chain = credentials.chain()?;
-        let ski = dhttp_home::certificate::extract_dhttp_subject_key_identifier(&chain)
+        let ski = dhttp_identity::identity::extract_dhttp_subject_key_identifier(&chain)
             .whatever_context("invalid developer SKI")?;
         if ski.chain().sequence().get() != cert.sequence
             || cert.ski.as_deref() != Some(ski.to_string().as_str())
@@ -588,13 +589,13 @@ impl Pending {
         }
         // Replace the certificate and key together using the ordinary identity transaction.
         // Retain renewal material until the SSL transaction succeeds.
-        profile
-            .save_identity(
-                credentials.cert_pem.as_bytes(),
-                credentials.key_pem.as_bytes(),
-            )
-            .await
-            .whatever_context("cannot install developer SSL identity")?;
+        crate::install_credentials::save_identity(
+            profile,
+            credentials.cert_pem.as_bytes(),
+            credentials.key_pem.as_bytes(),
+        )
+        .await
+        .whatever_context("cannot install developer SSL identity")?;
         if let Some(sequence) = self.sequence {
             fs::remove_file(renewal_path(profile, sequence))
                 .whatever_context("cannot clear completed developer renewal")?;

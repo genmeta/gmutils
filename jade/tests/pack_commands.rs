@@ -14,13 +14,10 @@ use test_identity::create as identity;
 #[path = "../src/archive.rs"]
 mod archive;
 
-fn package(bytes: Vec<u8>) -> webc::Container {
-    assert!(bytes.starts_with(b"PK\x03\x04"));
-    webc::Container::from_bytes_and_version(
-        archive::waz_convert(&bytes).unwrap().into(),
-        webc::Version::V3,
-    )
-    .unwrap()
+fn package(bytes: Vec<u8>) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let files = archive::waz_read(&bytes).unwrap();
+    archive::waz_layout(&files, &archive::waz_manifest(&files).unwrap()).unwrap();
+    files
 }
 
 fn project(path: &Path, kind: &str, repository: &str) {
@@ -182,15 +179,13 @@ fn jade_create_static_scaffolds_a_package_that_builds_without_credentials() {
     );
     let file = app.join("build/hello-0.1.0.waz");
     let package = package(std::fs::read(file).unwrap());
-    package.validate().unwrap();
-    assert!(package.get_volume("pishoo-signature").is_none());
     assert!(
-        package
-            .get_volume("public")
+        archive::waz_manifest(&package)
             .unwrap()
-            .read_file("/index.html")
-            .is_some()
+            .get("signature")
+            .is_none()
     );
+    assert!(package.contains_key("web/index.html"));
 }
 
 #[test]
@@ -438,20 +433,18 @@ fn app_and_lib_build_unsigned_packages_offline_without_credentials_or_a_host() {
         assert_eq!(release["package"]["author"].as_str(), Some("alice"));
         assert_eq!(release.get("wasm").is_some(), kind != "app");
         assert_eq!(release.get("web").is_some(), kind != "lib");
-        let package = package(bytes.clone());
-        package.validate().unwrap();
-        let manifest = serde_json::to_value(package.manifest()).unwrap();
-        assert!(manifest["package"]["pishoo"].get("host").is_none());
-        assert!(package.get_volume("pishoo-signature").is_none());
+        archive::waz_layout(&files, &archive::waz_manifest(&files).unwrap()).unwrap();
+        assert!(release.get("host").is_none());
+        assert!(release.get("signature").is_none());
         assert!(!home.exists());
         if kind != "app" {
-            let backend = package.get_atom("backend").unwrap();
+            let backend = archive::waz_backend(&files).unwrap();
             assert!(
                 backend
                     .windows(b"pishoo:openapi".len())
                     .any(|value| value == b"pishoo:openapi")
             );
-            assert!(package.get_volume("metadata").is_none());
+            assert!(!files.keys().any(|path| path.starts_with("docs/")));
         }
     }
 }
@@ -492,36 +485,23 @@ fn optional_project_documents_are_collected_for_frontend_backend_and_combined_pa
                 assert_ne!(digest, previous, "document changes must change the payload");
             }
             let bytes = std::fs::read(app.join("build/hello-1.0.0.waz")).unwrap();
-            let package = package(bytes);
-            package.validate().unwrap();
-            assert_eq!(package.get_atom("backend").is_some(), kind != "app");
-            assert_eq!(package.get_volume("public").is_some(), kind != "lib");
-            let documents = package.get_volume("metadata");
-            assert_eq!(documents.is_some(), !names.is_empty());
-            if let Some(documents) = documents {
-                assert_eq!(documents.read_dir("/docs").unwrap().len(), names.len());
-                for name in &names {
-                    assert_eq!(
-                        documents.read_file(format!("/{name}")).unwrap().0.as_ref(),
-                        std::fs::read(app.join(name)).unwrap()
-                    );
-                }
-            }
-            let manifest = serde_json::to_value(package.manifest()).unwrap();
+            let files = package(bytes);
+            assert_eq!(archive::waz_backend(&files).is_some(), kind != "app");
+            assert_eq!(files.contains_key("web/index.html"), kind != "lib");
             assert_eq!(
-                manifest["package"]["pishoo"]["docs"]
-                    .get("manual")
-                    .is_some(),
-                names.contains(&"docs/manual.md")
+                files
+                    .keys()
+                    .filter(|name| name.starts_with("docs/"))
+                    .count(),
+                names.len()
             );
-            assert!(
-                package
-                    .manifest()
-                    .filesystem()
-                    .unwrap()
-                    .unwrap_or_default()
-                    .iter()
-                    .all(|mapping| mapping.volume_name == "public")
+            for name in &names {
+                assert_eq!(files[*name], std::fs::read(app.join(name)).unwrap());
+            }
+            let manifest = archive::waz_manifest(&files).unwrap();
+            assert_eq!(
+                manifest["docs"].get("manual").is_some(),
+                names.contains(&"docs/manual.md")
             );
         }
     }
@@ -607,37 +587,13 @@ fn repeated_builds_are_atomic_and_root_static_projects_exclude_build_outputs() {
         first["result"]["payload_sha256"],
         second["result"]["payload_sha256"]
     );
-    let container = package(std::fs::read(&file).unwrap());
+    let files = package(std::fs::read(&file).unwrap());
+    assert!(!files.contains_key("web/README.md"));
+    assert_eq!(files["docs/manual.md"], b"# Root project");
     assert!(
-        container
-            .get_volume("public")
-            .unwrap()
-            .read_file("/README.md")
-            .is_none()
-    );
-    assert_eq!(
-        container
-            .get_volume("metadata")
-            .unwrap()
-            .read_file("/docs/manual.md")
-            .unwrap()
-            .0
-            .as_ref(),
-        b"# Root project"
-    );
-    assert!(
-        container
-            .get_volume("public")
-            .unwrap()
-            .read_dir("/build")
-            .is_none()
-    );
-    assert!(
-        container
-            .get_volume("public")
-            .unwrap()
-            .read_dir("/.jade")
-            .is_none()
+        !files
+            .keys()
+            .any(|path| path.starts_with("web/build/") || path.starts_with("web/.jade/"))
     );
     std::fs::write(app.join("index.html"), "<h1>Changed</h1>").unwrap();
     let changed = pack(&home, &app, &[]);
@@ -869,10 +825,9 @@ fn rust_api_template_builds_without_developer_build_scripts() {
             .is_file()
     );
     let package = package(std::fs::read(file).unwrap());
-    package.validate().unwrap();
-    let backend = package.get_atom("backend").unwrap();
+    let backend = archive::waz_backend(&package).unwrap();
     let doc = wasmparser::Parser::new(0)
-        .parse_all(&backend)
+        .parse_all(backend)
         .filter_map(|item| match item.unwrap() {
             wasmparser::Payload::CustomSection(section) if section.name() == "pishoo:openapi" => {
                 Some(serde_json::from_slice::<serde_json::Value>(section.data()).unwrap())
@@ -1023,10 +978,12 @@ fn invalid_wasm_fails_but_broken_signing_credentials_do_not_block_build() {
         String::from_utf8_lossy(&output.stderr)
     );
     let bytes = std::fs::read(app.join("build/hello-1.0.0.waz")).unwrap();
+    let files = archive::waz_read(&bytes).unwrap();
     assert!(
-        !archive::waz_read(&bytes)
+        archive::waz_manifest(&files)
             .unwrap()
-            .contains_key("signature.json")
+            .get("signature")
+            .is_none()
     );
 }
 
@@ -1068,7 +1025,7 @@ fn concurrent_default_builds_publish_complete_packages() {
         second["result"]["payload_sha256"]
     );
     let bytes = std::fs::read(app.join("build/hello-1.0.0.waz")).unwrap();
-    package(bytes.clone()).validate().unwrap();
+    package(bytes.clone());
     use sha2::{Digest, Sha256};
     let hash = format!("{:x}", Sha256::digest(bytes));
     assert!(

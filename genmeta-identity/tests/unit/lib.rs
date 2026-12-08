@@ -2,7 +2,7 @@ use super::{DEFAULT_DHTTP_CA_SERVICE, DHTTP_CA_SERVICE, cert_server::CertServer}
 
 #[test]
 fn cert_server_client_builds_with_dhttp_root_ca() {
-    reqwest::Certificate::from_der(dhttp::trust::DHTTP_ROOT_CA_DER)
+    reqwest::Certificate::from_der(crate::DHTTP_ROOT_CA_DER)
         .expect("DHTTP root CA should be valid DER");
 
     _ = rustls::crypto::ring::default_provider().install_default();

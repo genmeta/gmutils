@@ -183,8 +183,8 @@ async fn completed_pending_installs_matching_key_certificate_atomically() {
     assert!(!renewal_path(&p, 1).exists());
     assert!(!p.join("code-signing").exists());
     let saved = load_with_root(&p, Some(1), &root()).unwrap();
-    assert_eq!(p.load_certs().await.unwrap(), saved.chain().unwrap());
-    p.load_key().await.unwrap();
+    assert_eq!(p.load_certificates().await.unwrap(), saved.chain().unwrap());
+    p.load_private_key().await.unwrap();
     assert!(!p.join("code-signing/1").exists());
     saved.validate_with_root(DOMAIN, &root()).unwrap();
     let wrong = Credentials {
@@ -440,12 +440,12 @@ fn unified_identity_validates_for_tls_and_signing_and_loads_one_key_pair() {
     let p = IdentityProfile::try_from(tmp.path().join("developer")).unwrap();
     fs::create_dir_all(p.ssl_dir()).unwrap();
     fs::write(
-        p.ssl_dir().join(dhttp_home::identity::ssl::CERT_FILE_NAME),
+        p.ssl_dir().join(crate::home::ssl::CERT_FILE_NAME),
         &cert_pem,
     )
     .unwrap();
     save_private(
-        &p.ssl_dir().join(dhttp_home::identity::ssl::KEY_FILE_NAME),
+        &p.ssl_dir().join(crate::home::ssl::KEY_FILE_NAME),
         &fs::read(fixtures.join("developer.key.pem")).unwrap(),
     )
     .unwrap();

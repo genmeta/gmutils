@@ -3,11 +3,11 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use dhttp_home::DhttpHome;
 use dhttp_identity::name::DhttpName;
 use tokio::fs;
 
 use super::{DefaultSuggestion, suggest_default_change};
+use crate::home::DhttpHome;
 
 fn unique_test_home_path(test_name: &str) -> PathBuf {
     let nonce = SystemTime::now()

@@ -2,12 +2,11 @@
 use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use dhttp_home::certificate::OwnerHash;
+use dhttp_identity::certificate::OwnerHash;
 use http::{HeaderValue, StatusCode, Uri, header};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use snafu::{FromString, OptionExt, ResultExt, Whatever, whatever};
-use tokio::io::AsyncWriteExt;
 use tracing_indicatif::span_ext::IndicatifSpanExt;
 
 use crate::package::{
@@ -45,7 +44,7 @@ pub(super) async fn run(
                     prepare_project_identity(&file, email.as_deref(), None, signing_sequence, true)
                         .await?;
                 let name = author
-                    .strip_suffix(dhttp_home::DHTTP_SUFFIX)
+                    .strip_suffix(genmeta_identity::home::DHTTP_SUFFIX)
                     .unwrap_or(&author);
                 return Err(error.hint(format!("Developer credentials are ready for {name}. Set package.author = \"{name}\" in jade.toml to keep that author fixed, run jade build, review the package, then run jade publish again.")));
             }
@@ -91,11 +90,10 @@ pub(super) async fn run(
         .chain()
         .map_err(|e| Error::new("E_IDENTITY_UNAVAILABLE", e))?;
     let files = crate::archive::waz_read(&bytes).map_err(|e| Error::new("E_PACKAGE_INVALID", e))?;
-    let bytes = if files.contains_key("signature.json")
-        || crate::archive::waz_manifest(&files)
-            .map_err(|e| Error::new("E_PACKAGE_INVALID", e))?
-            .get("signature")
-            .is_some()
+    let bytes = if crate::archive::waz_manifest(&files)
+        .map_err(|e| Error::new("E_PACKAGE_INVALID", e))?
+        .get("signature")
+        .is_some()
     {
         bytes
     } else {
@@ -159,14 +157,15 @@ pub(super) async fn run(
     // Signing and upload share the selected identity's normal SSL credentials and OCSP cache.
     let endpoint = tokio::time::timeout(
         METADATA_TIMEOUT,
-        dhttp::Endpoint::load_from_with_ocsp(profile.path()),
+        genmeta_identity::endpoint::load_with_ocsp(profile.path()),
     )
     .await
     .map_err(|e| Error::new("E_IDENTITY_UNAVAILABLE", e))?
     .map_err(|e| Error::new("E_IDENTITY_UNAVAILABLE", e))?;
     let authority = endpoint
         .local_authority()
-        .map_err(|e| Error::new("E_IDENTITY_UNAVAILABLE", e))?;
+        .map_err(|e| Error::new("E_IDENTITY_UNAVAILABLE", e))?
+        .ok_or_else(|| Error::new("E_IDENTITY_UNAVAILABLE", "missing local identity"))?;
     verify_author(&metadata, &certificates, &authority)
         .map_err(|e| Error::new("E_IDENTITY_MISMATCH", e))?;
     // Certificate purpose, validity and WAZ signature were verified locally by inspect_package.
@@ -250,16 +249,7 @@ fn sign_package(
 ) -> std::result::Result<Vec<u8>, Box<dyn std::error::Error>> {
     let digest = crate::archive::waz_payload(&files)
         .map_err(|error| -> Box<dyn std::error::Error> { error })?;
-    let modern = files.contains_key("manifest.toml");
-    let mut input = if modern {
-        b"pishoo-waz-signature-v2\0"
-    } else {
-        b"pishoo-waz-signature-v1\0"
-    }
-    .to_vec();
-    for offset in (0..digest.len()).step_by(2) {
-        input.push(u8::from_str_radix(&digest[offset..offset + 2], 16)?);
-    }
+    let input = crate::package::signature_input(&digest)?;
     let mut signature = None;
     for scheme in [
         qtls::SignatureScheme::RSA_PSS_SHA512,
@@ -272,24 +262,18 @@ fn sign_package(
             break;
         }
     }
-    let envelope = json!({"version":1,
-        "certificates":certificates.iter().map(|c|STANDARD.encode(c.as_ref())).collect::<Vec<_>>(),
-        "signature":STANDARD.encode(signature.ok_or("unsupported signing key")?)});
-    if modern {
-        let manifest = files
-            .get_mut("manifest.toml")
-            .ok_or("missing manifest.toml")?;
-        if !manifest.ends_with(b"\n") {
-            return Err("unsigned manifest must end with a newline".into());
-        }
-        let signature = json!({"signature":{"version":1,"certificates":envelope["certificates"],"value":envelope["signature"]}});
-        manifest.extend_from_slice(toml::to_string_pretty(&signature)?.as_bytes());
-    } else {
-        files.insert(
-            "signature.json".into(),
-            serde_json::to_vec_pretty(&envelope)?,
-        );
+    let manifest = files
+        .get_mut("manifest.toml")
+        .ok_or("missing manifest.toml")?;
+    if !manifest.ends_with(b"\n") {
+        return Err("unsigned manifest must end with a newline".into());
     }
+    let signature = json!({"signature":{
+        "version":1,
+        "certificates":certificates.iter().map(|c|STANDARD.encode(c.as_ref())).collect::<Vec<_>>(),
+        "value":STANDARD.encode(signature.ok_or("unsupported signing key")?),
+    }});
+    manifest.extend_from_slice(toml::to_string_pretty(&signature)?.as_bytes());
     let bytes = crate::archive::waz_write(&files)
         .map_err(|error| -> Box<dyn std::error::Error> { error })?;
     if crate::package::payload_digest(&bytes)? != digest {
@@ -311,9 +295,9 @@ async fn read_input(input: &std::path::Path) -> crate::error::Result<(Vec<u8>, V
             .as_deref()
             .map(crate::identity::normalize)
             .transpose()?;
-        let (metadata, annotation) =
-            config.metadata(author.as_deref().unwrap_or("jade-validation.dhttp.net"))?;
-        crate::pack::validate_metadata(&metadata, &annotation, false)
+        let manifest =
+            config.release_manifest(author.as_deref().unwrap_or("jade-validation.dhttp.net"));
+        crate::pack::validate_metadata(&manifest, false)
             .map_err(|e| Error::new("E_CONFIG_INVALID", e))?;
         let canonical = root.join(crate::project::BUILD_DIR).join(format!(
             "{}-{}.waz",
@@ -345,11 +329,10 @@ async fn read_input(input: &std::path::Path) -> crate::error::Result<(Vec<u8>, V
         .map_err(|e| Error::new("E_PACKAGE_INVALID", e))?;
     let files = crate::archive::waz_read(&bytes).map_err(|e| Error::new("E_PACKAGE_INVALID", e))?;
     // A present signature must verify; never repair or re-sign a damaged release.
-    let metadata = if files.contains_key("signature.json")
-        || crate::archive::waz_manifest(&files)
-            .map_err(|e| Error::new("E_PACKAGE_INVALID", e))?
-            .get("signature")
-            .is_some()
+    let metadata = if crate::archive::waz_manifest(&files)
+        .map_err(|e| Error::new("E_PACKAGE_INVALID", e))?
+        .get("signature")
+        .is_some()
     {
         inspect_package(&bytes).await?
     } else {
@@ -391,28 +374,12 @@ fn store_uri(path: &str) -> Result<Uri, Whatever> {
 }
 
 pub(crate) async fn init_network() -> Result<(), Whatever> {
-    let mdns = ddns::install_resolvers(&[ddns::DnsScheme::Mdns, ddns::DnsScheme::H3])
-        .whatever_context("failed to initialize DHTTP DNS")?;
-    let network = dhttp::DhttpNetwork::init()
-        .await
-        .whatever_context("failed to initialize DHTTP network")?;
-    if let Some(mdns) = mdns {
-        mdns.maintain(Duration::from_secs(1), move || {
-            Ok(network
-                .active_bindings()
-                .map_err(std::io::Error::other)?
-                .into_iter()
-                .filter(|binding| {
-                    dhttp::resolve::EndpointAddr::direct(binding.address).scope()
-                        == Some(dhttp::Scope::Internal)
-                })
-                .map(|binding| ddns::mdns::MdnsBinding::new(binding.device, binding.address.ip()))
-                .collect())
-        })
-        .await
-        .whatever_context("failed to initialize mDNS interfaces")?;
-    }
-    Ok(())
+    genmeta_identity::network::init(&[
+        genmeta_identity::network::DnsScheme::Mdns,
+        genmeta_identity::network::DnsScheme::H3,
+    ])
+    .await
+    .whatever_context("Failed to initialize the DHTTP network")
 }
 
 fn verify_store(response: &http::Response<dhttp::Body>) -> Result<(), Whatever> {
@@ -481,11 +448,9 @@ async fn put(
     bytes: &[u8],
 ) -> Result<http::Response<Vec<u8>>, Whatever> {
     tokio::time::timeout(UPLOAD_TIMEOUT, async {
-        let (mut writer, receive) = endpoint
+        let (send, receive) = endpoint
             .put(store_uri(path)?)
-            .expect_remote_owner_hash(
-                OwnerHash::try_from(STORE_OWNER).whatever_context("invalid store trust anchor")?,
-            )
+            .owner(OwnerHash::try_from(STORE_OWNER).whatever_context("invalid store trust anchor")?)
             .header(
                 header::CONTENT_TYPE,
                 HeaderValue::from_static("application/zip"),
@@ -496,17 +461,14 @@ async fn put(
                 HeaderValue::from_str(&bytes.len().to_string())
                     .whatever_context("invalid package size header")?,
             )
+            .body(http_body_util::Full::new(bytes::Bytes::copy_from_slice(
+                bytes,
+            )))
             .await
             .whatever_context("failed to open store upload")?;
         let send = async {
-            writer
-                .write_all(bytes)
-                .await
-                .whatever_context("failed to send package snapshot")?;
-            writer
-                .shutdown()
-                .await
-                .whatever_context("failed to finish package upload")
+            send.await
+                .whatever_context("failed to send package snapshot")
         };
         let receive = async {
             let response = receive
@@ -555,9 +517,7 @@ async fn get(
         };
         let response = endpoint
             .get(store_uri(path)?)
-            .expect_remote_owner_hash(
-                OwnerHash::try_from(STORE_OWNER).whatever_context("invalid store trust anchor")?,
-            )
+            .owner(OwnerHash::try_from(STORE_OWNER).whatever_context("invalid store trust anchor")?)
             .header(header::ACCEPT, HeaderValue::from_static(mime))
             .await
             .whatever_context("store verification GET failed")?;

@@ -6,12 +6,11 @@ use std::{
 };
 
 use clap::Parser;
-use ddns::DnsScheme;
-use dhttp_home as home;
+use dhttp::resolve::EndpointAddr;
 use dhttp_identity::name::DhttpName as Name;
-use qprotocol::{AddressBook, AddressEvent};
+use genmeta_identity::{home, network::DnsScheme};
+use qprotocol::addr_book::Candidate;
 use snafu::{ResultExt, Snafu};
-use tracing_subscriber::prelude::*;
 
 #[derive(Parser, Debug, Clone)]
 #[command(name = "nat-detect", version, about)]
@@ -54,26 +53,21 @@ pub enum Error {
     Home { source: home::LoadDhttpHomeError },
     #[snafu(display("failed to load selected identity"))]
     Identity {
-        source: home::identity::ssl::ResolveIdentityProfileError,
+        source: home::ssl::ResolveIdentityProfileError,
     },
 }
 
-fn init_tracing(verb: bool) -> tracing_appender::non_blocking::WorkerGuard {
-    let (stderr, guard) = tracing_appender::non_blocking(std::io::stderr());
-    tracing_subscriber::registry()
-        .with(
-            tracing_subscriber::fmt::layer()
-                .with_ansi(std::io::stderr().is_terminal())
-                .with_timer(tracing_subscriber::fmt::time::LocalTime::rfc_3339())
-                .with_writer(stderr),
-        )
-        .with(if verb {
+fn init_tracing(verb: bool) {
+    tracing_subscriber::fmt()
+        .with_ansi(std::io::stderr().is_terminal())
+        .with_timer(tracing_subscriber::fmt::time::LocalTime::rfc_3339())
+        .with_writer(std::io::stderr)
+        .with_max_level(if verb {
             tracing_subscriber::filter::LevelFilter::DEBUG
         } else {
             tracing_subscriber::filter::LevelFilter::OFF
         })
         .init();
-    guard
 }
 
 fn selected(patterns: &[BindPattern], device: &str, ip: std::net::IpAddr) -> bool {
@@ -83,8 +77,8 @@ fn selected(patterns: &[BindPattern], device: &str, ip: std::net::IpAddr) -> boo
 }
 
 pub async fn run(options: Options) -> Result<(), Error> {
-    let _guard = init_tracing(options.verb);
-    init_network(&[DnsScheme::System, DnsScheme::H3], &["*".into()])
+    init_tracing(options.verb);
+    genmeta_identity::network::init(&[DnsScheme::System, DnsScheme::H3])
         .await
         .context(error::NetworkSnafu)?;
     if let Some(name) = options.id.as_ref() {
@@ -93,19 +87,23 @@ pub async fn run(options: Options) -> Result<(), Error> {
             .resolve_identity_profile((name.borrow()).as_full())
             .await
             .context(error::IdentitySnafu)?;
-        dhttp::Endpoint::load_from_with_ocsp(profile.path())
+        genmeta_identity::endpoint::load_with_ocsp(profile.path())
             .await
+            .map_err(std::io::Error::other)
+            .map_err(dhttp::Error::from)
             .context(error::NetworkSnafu)?;
     }
-    let addresses = AddressBook::global();
-    let candidates: HashMap<_, _> = addresses
-        .inner_bindings()
+    let candidates: HashMap<_, _> = dhttp::active_bindings()
+        .context(error::NetworkSnafu)?
         .into_iter()
-        .filter(|(bound, device)| {
-            !bound.ip().is_loopback() && selected(&options.binds, device.name(), bound.ip())
+        .filter(|binding| {
+            !binding.address.ip().is_loopback()
+                && selected(&options.binds, &binding.device, binding.address.ip())
         })
+        .map(|binding| (binding.address, binding.device))
         .collect();
-    let mut events = addresses.subscribe_punch(dhttp::Scopes::ALL);
+    let (updates, mut events) = tokio::sync::mpsc::unbounded_channel();
+    dhttp::AddressBook::global().attach_puncher(updates);
     let mut completed = HashSet::new();
     let mut successes = 0;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
@@ -114,23 +112,19 @@ pub async fn run(options: Options) -> Result<(), Error> {
             Ok(Some(event)) => event,
             _ => break,
         };
-        if let AddressEvent::Added {
-            bound,
-            endpoint,
-            nat,
-        } = event
-        {
+        if let Candidate::New { link, nat } = event {
+            let bound = link.src;
             if !candidates.contains_key(&bound)
-                || endpoint.scope() != Some(dhttp::Scope::External)
+                || (link.src == link.dst
+                    && EndpointAddr::direct(bound).scope() != Some(dhttp::Scope::External))
                 || !completed.insert(bound)
             {
                 continue;
             }
-            let device = &candidates[&bound];
             println!(
                 "Interface: {} ({bound})\nNAT type: {nat:?}\nExternal IP: {}",
-                device.name(),
-                endpoint.addr().ip()
+                candidates[&bound],
+                link.dst.ip()
             );
             successes += 1;
         }
@@ -143,46 +137,10 @@ pub async fn run(options: Options) -> Result<(), Error> {
         for (bound, device) in candidates {
             if !completed.contains(&bound) {
                 println!(
-                    "Interface: {} ({bound}): no public mapping; NAT classification: {:?}",
-                    device.name(),
-                    addresses.nat(bound)
+                    "Interface: {device} ({bound}): no public mapping; NAT classification: None"
                 );
             }
         }
-    }
-    Ok(())
-}
-
-async fn init_network(schemes: &[ddns::DnsScheme], binds: &[String]) -> dhttp::Result<()> {
-    if binds.iter().any(|bind| bind != "*") {
-        return Err(dhttp::Error::InvalidRequest {
-            message: "the process-wide DHTTP network currently requires --interface '*'".into(),
-        });
-    }
-    let mdns = ddns::install_resolvers(schemes)?;
-    let network = dhttp::DhttpNetwork::init().await?;
-    if let Some(mdns) = mdns {
-        static MAINTENANCE: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
-        MAINTENANCE
-            .get_or_try_init(|| async {
-                mdns.maintain(std::time::Duration::from_secs(1), move || {
-                    Ok(network
-                        .active_bindings()
-                        .map_err(std::io::Error::other)?
-                        .into_iter()
-                        .filter(|binding| {
-                            dhttp::resolve::EndpointAddr::direct(binding.address).scope()
-                                == Some(dhttp::Scope::Internal)
-                        })
-                        .map(|binding| {
-                            ddns::mdns::MdnsBinding::new(binding.device, binding.address.ip())
-                        })
-                        .collect())
-                })
-                .await?;
-                Ok::<(), std::io::Error>(())
-            })
-            .await?;
     }
     Ok(())
 }

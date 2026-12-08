@@ -1,13 +1,13 @@
 use clap::{CommandFactory, Parser};
-use dhttp_home::DhttpHome;
 use genmeta_access::{Options, run_for_home};
+use genmeta_identity::home::DhttpHome;
 
 #[test]
 fn help_describes_authenticated_api_policy_management() {
     let help = Options::command().render_long_help().to_string();
     assert!(help.contains("authenticated DHTTP"));
     assert!(help.contains("--global"));
-    assert!(help.contains("group@issuer"));
+    assert!(!help.contains("group@issuer"));
     assert!(help.contains("review"));
     assert!(!help.contains("rule ID"));
     assert!(!help.contains("--server"));

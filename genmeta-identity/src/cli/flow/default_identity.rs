@@ -1,12 +1,12 @@
 use std::io::IsTerminal;
 
-use dhttp_home::{DhttpHome, HomeScope};
 use snafu::whatever;
 
 use super::{local, output, target::IdentityTarget};
 use crate::{
     cert_server::CertServer,
     cli::{self, Default, Error},
+    home::{DhttpHome, HomeScope},
 };
 
 fn default_not_found_message(short_name: &str) -> String {
@@ -29,11 +29,11 @@ fn default_set_decision(summary: &local::LocalIdentitySummary, force: bool) -> D
 
 async fn set_default_summary(
     dhttp_home: &DhttpHome,
-    current_config: Option<dhttp_home::identity::settings::DhttpSettingsFile>,
+    current_config: Option<crate::home::settings::DhttpSettingsFile>,
     summary: local::LocalIdentitySummary,
 ) -> Result<(), Error> {
     let mut current_config = current_config.unwrap_or_else(|| {
-        dhttp_home::identity::settings::DhttpSettingsFile::new(dhttp_home.settings_path())
+        crate::home::settings::DhttpSettingsFile::new(dhttp_home.settings_path())
     });
     current_config
         .settings_mut()

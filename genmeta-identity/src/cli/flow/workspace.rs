@@ -5,11 +5,11 @@ use std::{
     time::Duration,
 };
 
-use dhttp_home::{DhttpHome, HomeScope};
 use snafu::{ResultExt, Whatever, ensure_whatever};
 use tokio::process::Command;
 
 use super::transcript;
+use crate::home::{DhttpHome, HomeScope};
 
 fn executable_path(current_executable: &Path, name: &str) -> PathBuf {
     let name = format!("{name}{}", std::env::consts::EXE_SUFFIX);

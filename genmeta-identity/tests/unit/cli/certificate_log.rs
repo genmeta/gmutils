@@ -4,11 +4,13 @@ use std::{
 };
 
 use base64::Engine as _;
-use dhttp::log::cert::CertificateAction;
-use dhttp_home::{DhttpHome, identity::IdentityProfile};
 use dhttp_identity::name::DhttpName;
 
 use super::write_after_commit;
+use crate::{
+    cli::certificate_log::CertificateAction,
+    home::{DhttpHome, IdentityProfile},
+};
 
 struct CommittedIdentityFixture {
     profile: IdentityProfile,
@@ -47,8 +49,7 @@ async fn committed_identity_fixture(label: &str) -> CommittedIdentityFixture {
     let key_pem = p384::ecdsa::SigningKey::random(&mut p384::elliptic_curve::rand_core::OsRng)
         .to_pkcs8_pem(p384::pkcs8::LineEnding::LF)
         .unwrap();
-    profile
-        .save_identity(cert_pem.as_bytes(), key_pem.as_bytes())
+    crate::install_credentials::save_identity(&profile, cert_pem.as_bytes(), key_pem.as_bytes())
         .await
         .unwrap();
     CommittedIdentityFixture { profile, home_path }
@@ -89,7 +90,7 @@ async fn logging_failure_does_not_remove_committed_material() {
 #[tokio::test]
 async fn legacy_logs_move_to_log_without_losing_history() {
     let fixture = committed_identity_fixture("legacy-logs").await;
-    let legacy = fixture.profile.logs_dir();
+    let legacy = fixture.profile.join("logs");
     tokio::fs::create_dir_all(&legacy).await.unwrap();
     tokio::fs::write(legacy.join("cert.log"), b"previous record\n")
         .await
@@ -115,7 +116,7 @@ async fn legacy_log_symlink_is_rejected_without_moving_its_target() {
     tokio::fs::write(target.join("keep"), b"unchanged")
         .await
         .unwrap();
-    let legacy = fixture.profile.logs_dir();
+    let legacy = fixture.profile.join("logs");
     std::os::unix::fs::symlink(&target, &legacy).unwrap();
     assert!(
         write_after_commit(&fixture.profile, CertificateAction::Renew)

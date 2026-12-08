@@ -157,7 +157,10 @@ pub fn generate(root: &Path, names: &[(&str, &str, &str)]) {
                 "-cert",
                 &cert,
                 "-respout",
-                &format!("{directory}/{}", dhttp_home::identity::ssl::OCSP_FILE_NAME),
+                &format!(
+                    "{directory}/{}",
+                    genmeta_identity::home::ssl::OCSP_FILE_NAME
+                ),
                 "-ndays",
                 "1",
             ],
@@ -167,7 +170,10 @@ pub fn generate(root: &Path, names: &[(&str, &str, &str)]) {
             &[
                 "ocsp",
                 "-respin",
-                &format!("{directory}/{}", dhttp_home::identity::ssl::OCSP_FILE_NAME),
+                &format!(
+                    "{directory}/{}",
+                    genmeta_identity::home::ssl::OCSP_FILE_NAME
+                ),
                 "-issuer",
                 "ca.crt",
                 "-cert",

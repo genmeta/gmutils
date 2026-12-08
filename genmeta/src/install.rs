@@ -1,12 +1,12 @@
 //! Resolve a release from the pinned store; the running Pishoo owns installation.
 use std::{collections::BTreeSet, future::Future, time::Duration};
 
-use dhttp_home::{DhttpHome, HomeScope, certificate::OwnerHash, identity::IdentityProfile};
+use dhttp_identity::certificate::OwnerHash;
+use genmeta_identity::home::{DhttpHome, HomeScope, IdentityProfile};
 use http::{Response, StatusCode, Uri, header};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
-use snafu::{ResultExt, Whatever, ensure_whatever, whatever};
-use tokio::io::AsyncWriteExt;
+use snafu::{OptionExt, ResultExt, Whatever, ensure_whatever, whatever};
 
 use crate::display;
 
@@ -63,7 +63,8 @@ fn store_id(id: &str) -> String {
 fn valid_target(target: &str) -> bool {
     if qualified(target) {
         let (author, name) = target.split_once('/').unwrap();
-        dhttp_home::normalize_name(author).as_deref() == Some(author) && valid_name(name)
+        genmeta_identity::home::normalize_name(author).as_deref() == Some(author)
+            && valid_name(name)
     } else {
         valid_name(target)
     }
@@ -72,7 +73,7 @@ fn valid_target(target: &str) -> bool {
 fn normalize_target(target: &str) -> String {
     if (qualified(target) || !valid_name(target))
         && let Some((author, name)) = target.split_once('/')
-        && let Some(author) = dhttp_home::normalize_name(author)
+        && let Some(author) = genmeta_identity::home::normalize_name(author)
     {
         return format!("{author}/{name}");
     }
@@ -243,7 +244,7 @@ where
         if matches.is_empty()
             && !target.starts_with("std/")
             && let Some((author, name)) = target.split_once('/')
-            && let Some(author) = dhttp_home::normalize_name(author)
+            && let Some(author) = genmeta_identity::home::normalize_name(author)
         {
             matches.insert(format!("{author}/{name}"));
         }
@@ -331,7 +332,7 @@ fn verify_peer(
     name: &str,
     owner: &OwnerHash,
 ) -> Result<(), Whatever> {
-    let ski = dhttp_home::certificate::extract_dhttp_subject_key_identifier(certificates)
+    let ski = dhttp_identity::identity::extract_dhttp_subject_key_identifier(certificates)
         .whatever_context("Failed to read the remote owner hash")?;
     ensure_whatever!(
         remote_name == name && ski.owner_hash() == owner,
@@ -376,7 +377,7 @@ async fn store_get(endpoint: &dhttp::Endpoint, path: &str) -> Result<Vec<u8>, Wh
         OwnerHash::try_from(STORE_OWNER).whatever_context("Invalid pinned store owner hash")?;
     let response = endpoint
         .get(uri(STORE, path)?)
-        .expect_remote_owner_hash(owner.clone())
+        .owner(owner.clone())
         .header(
             header::ACCEPT,
             http::HeaderValue::from_static("application/json"),
@@ -411,28 +412,12 @@ async fn identity(home: &DhttpHome, id: Option<String>) -> Result<IdentityProfil
 }
 
 async fn init_network() -> Result<(), Whatever> {
-    let mdns = ddns::install_resolvers(&[ddns::DnsScheme::Mdns, ddns::DnsScheme::H3])
-        .whatever_context("Failed to initialize DNS resolvers")?;
-    let network = dhttp::DhttpNetwork::init()
-        .await
-        .whatever_context("Failed to initialize the DHTTP network")?;
-    if let Some(mdns) = mdns {
-        mdns.maintain(Duration::from_secs(1), move || {
-            Ok(network
-                .active_bindings()
-                .map_err(std::io::Error::other)?
-                .into_iter()
-                .filter(|binding| {
-                    dhttp::resolve::EndpointAddr::direct(binding.address).scope()
-                        == Some(dhttp::Scope::Internal)
-                })
-                .map(|binding| ddns::mdns::MdnsBinding::new(binding.device, binding.address.ip()))
-                .collect())
-        })
-        .await
-        .whatever_context("Failed to initialize local identity resolution")?;
-    }
-    Ok(())
+    genmeta_identity::network::init(&[
+        genmeta_identity::network::DnsScheme::Mdns,
+        genmeta_identity::network::DnsScheme::H3,
+    ])
+    .await
+    .whatever_context("Failed to initialize the DHTTP network")
 }
 
 fn install_body(release: &Value) -> Value {
@@ -482,16 +467,36 @@ fn install_status(status: StatusCode, bytes: &[u8]) -> Result<(), Whatever> {
     }
 }
 
+fn host_package_path(target: &str) -> String {
+    format!("/std/sys/package/{}", package_name(target))
+}
+
 async fn install(
     endpoint: &dhttp::Endpoint,
     owner: &OwnerHash,
     release: &Value,
+    updating: bool,
 ) -> Result<Value, Whatever> {
+    let host = endpoint
+        .name()
+        .whatever_context("Selected endpoint has no identity")?;
+    let (method, path) = if updating {
+        (
+            http::Method::PUT,
+            host_package_path(
+                release["name"]
+                    .as_str()
+                    .whatever_context("Missing release name")?,
+            ),
+        )
+    } else {
+        (http::Method::POST, "/std/sys/package".to_owned())
+    };
     let bytes = serde_json::to_vec(&install_body(release))
         .whatever_context("Failed to encode installation JSON")?;
-    let (mut writer, receive) = endpoint
-        .post(uri(endpoint.name(), "/std/sys/pkg/install")?)
-        .expect_remote_owner_hash(owner.clone())
+    let (upload, receive) = endpoint
+        .request(method, uri(host, &path)?)
+        .owner(owner.clone())
         .header(
             header::ACCEPT,
             http::HeaderValue::from_static("application/json"),
@@ -500,17 +505,14 @@ async fn install(
             header::CONTENT_TYPE,
             http::HeaderValue::from_static("application/json"),
         )
+        .body(http_body_util::Full::new(bytes::Bytes::from(bytes)))
         .await
         .whatever_context(format!(
             "Failed to connect to the selected identity service. {SERVICE}"
         ))?;
-    let upload = async {
-        writer.write_all(&bytes).await.map_err(dhttp::Error::from)?;
-        writer.shutdown().await.map_err(dhttp::Error::from)
-    };
     let (_, response) =
         tokio::try_join!(upload, receive).whatever_context(format!("{UNKNOWN} {PARTIAL}"))?;
-    verify_remote(&response, endpoint.name(), owner).whatever_context(UNKNOWN)?;
+    verify_remote(&response, host, owner).whatever_context(UNKNOWN)?;
     let status = response.status();
     if status == StatusCode::OK {
         require_json(&response).whatever_context(UNKNOWN)?;
@@ -520,7 +522,7 @@ async fn install(
         .whatever_context(format!("{UNKNOWN} {PARTIAL}"))?;
     install_status(status, &bytes)?;
     let value = serde_json::from_slice(&bytes).whatever_context(UNKNOWN)?;
-    success(&value, release, endpoint.name())
+    success(&value, release, host)
 }
 
 async fn wait_for_install(
@@ -544,19 +546,19 @@ async fn catalog(
     require_removal_support: bool,
     require_signing_support: bool,
 ) -> Result<Option<Value>, Whatever> {
+    let host = endpoint
+        .name()
+        .whatever_context("Selected endpoint has no identity")?;
     let path = match target {
-        Some(target) => format!(
-            "/std/sys/pkg?name={}",
-            package_name(target).replace('/', "%2F")
-        ),
-        None => "/std/sys/pkg/list".to_owned(),
+        Some(target) => host_package_path(target),
+        None => "/std/sys/package/list".to_owned(),
     };
     tokio::time::timeout(RESOLUTION_TIMEOUT, async {
-        let response = endpoint.get(uri(endpoint.name(), &path)?)
-            .expect_remote_owner_hash(owner.clone())
+        let response = endpoint.get(uri(host, &path)?)
+            .owner(owner.clone())
             .header(header::ACCEPT, http::HeaderValue::from_static("application/json"))
             .await.whatever_context(format!("Cannot query the selected identity service. {SERVICE}"))?;
-        verify_remote(&response, endpoint.name(), owner)?;
+        verify_remote(&response, host, owner)?;
         if require_signing_support { require_install_host(response.headers())?; }
         let status = response.status();
         let package_id = response.headers().get("package-id").cloned();
@@ -564,7 +566,7 @@ async fn catalog(
             // An exact hierarchical name takes priority. If absent, retain the
             // historical short-author spelling for installed package commands.
             if !qualified(target) && !target.starts_with("std/") && let Some((author, name)) = target.split_once('/')
-                && let Some(author) = dhttp_home::normalize_name(author) {
+                && let Some(author) = genmeta_identity::home::normalize_name(author) {
                 let qualified_target = format!("{author}/{name}");
                 return Box::pin(catalog(endpoint, owner, Some(&qualified_target), require_removal_support, require_signing_support)).await;
             }
@@ -574,21 +576,22 @@ async fn catalog(
             "Package query failed (HTTP {status}); no package was changed");
         require_json(&response)?;
         let bytes = read_body(response).await?;
-        let value: Value = serde_json::from_slice(&bytes)
+        let mut value: Value = serde_json::from_slice(&bytes)
             .whatever_context("Invalid installed package catalog")?;
         if let Some(target) = target {
-            validate_installed(&value, Some(target), endpoint.name())?;
+            validate_installed(&value, Some(target), host)?;
             if require_removal_support {
                 ensure_whatever!(package_id.as_ref().and_then(|header| header.to_str().ok()) == value["id"].as_str(),
                     "The service does not support identity-checked removal; update Pishoo before removing this package");
             }
         } else {
-            let Some(items) = value.as_array() else {
-                whatever!("Installed package catalog must be an array");
+            let Some(items) = value.get_mut("items").filter(|items| items.is_array()) else {
+                whatever!("Invalid installed package catalog: missing items array");
             };
-            for item in items {
-                validate_installed(item, None, endpoint.name())?;
+            for item in items.as_array().unwrap() {
+                validate_installed(item, None, host)?;
             }
+            value = items.take();
         }
         Ok(Some(value))
     }).await.whatever_context("Package query timed out; no package was changed")?
@@ -619,29 +622,37 @@ async fn remove(
     owner: &OwnerHash,
     package: &Value,
 ) -> Result<Value, Whatever> {
+    let host = endpoint
+        .name()
+        .whatever_context("Selected endpoint has no identity")?;
     let id = package["id"].as_str().unwrap();
-    let path = format!("/std/sys/pkg?name={}", package_name(id).replace('/', "%2F"));
+    let path = host_package_path(id);
     // The host checks the full identity again; a replacement author must
     // never be deleted just because it occupies the same short name.
     let condition =
         http::HeaderValue::from_str(id).whatever_context("Invalid package removal precondition")?;
     let response = endpoint
-        .delete(uri(endpoint.name(), &path)?)
-        .expect_remote_owner_hash(owner.clone())
+        .delete(uri(host, &path)?)
+        .owner(owner.clone())
         .header("expected-package-id".parse().unwrap(), condition)
         .await
         .whatever_context(
             "Removal outcome is unknown; query the installed catalog before retrying",
         )?;
-    verify_remote(&response, endpoint.name(), owner)?;
+    verify_remote(&response, host, owner)?;
     let status = response.status();
+    let has_content_type = response.headers().contains_key(header::CONTENT_TYPE);
     let bytes = read_body(response).await?;
     ensure_whatever!(
         status == StatusCode::NO_CONTENT,
         "Package removal failed (HTTP {status}): {}",
-        String::from_utf8_lossy(&bytes)
+        host_error(&bytes)
     );
-    Ok(json!({"id":id,"identity":endpoint.name(),"removed":true,"data_retained":true}))
+    ensure_whatever!(
+        !has_content_type && bytes.is_empty(),
+        "Invalid removal receipt: expected an empty 204 without Content-Type"
+    );
+    Ok(json!({"id":id,"identity":host,"removed":true,"data_retained":true}))
 }
 
 fn choose_release_target<'a>(
@@ -715,15 +726,10 @@ pub(super) async fn run(
         .whatever_context("Failed to load the identity home; configure an identity or use --id")?;
     let profile = identity(&home, id).await?;
     init_network().await?;
-    let endpoint = dhttp::Endpoint::load_from_with_ocsp(profile.path()).await
+    let endpoint = genmeta_identity::endpoint::load_with_ocsp(profile.path()).await
         .whatever_context("Selected identity credentials are incomplete or invalid; configure an identity or use --id")?;
-    let authority = endpoint
-        .local_authority()
-        .whatever_context("Failed to read local identity credentials")?;
-    let ski =
-        dhttp_home::certificate::extract_dhttp_subject_key_identifier(authority.certificates())
-            .whatever_context("Local credentials have no valid owner hash")?;
-    let owner = ski.owner_hash().clone();
+    let host = profile.name();
+    let owner = local_owner(&endpoint)?;
     if operation == "list" {
         let packages = catalog(&endpoint, &owner, None, false, false)
             .await?
@@ -739,47 +745,36 @@ pub(super) async fn run(
         &endpoint,
         &owner,
         Some(target),
-        operation == "remove",
+        false,
         matches!(operation, "install" | "update"),
     )
     .await?;
-    if matches!(operation, "info" | "remove") {
+    if operation == "info" {
         let Some(current) = current else {
             whatever!("Package {} is not installed", display::package_id(target))
         };
-        if operation == "info" {
-            println!("{}", display::package_details(&current));
-            return Ok(());
-        }
-        let output = tokio::time::timeout(RESOLUTION_TIMEOUT, remove(&endpoint, &owner, &current))
-            .await
-            .whatever_context("Removal timed out; query the catalog before retrying")??;
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&display::package_output(output))
-                .whatever_context("Cannot encode package result")?
-        );
+        println!("{}", display::package_details(&current));
         return Ok(());
     }
     let selected = choose_release_target(operation, target, current.as_ref())?;
     eprintln!(
         "Resolving package {} from the store for identity {}",
         display::package_id(selected),
-        display::identity(endpoint.name())
+        display::identity(host)
     );
     let release = resolve_with_deadline(selected, version.as_deref(), |path| {
         let endpoint = &endpoint;
         async move { store_get(endpoint, &path).await }
     })
     .await?;
-    let output = if check_install_version(current.as_ref(), &release, endpoint.name())? {
+    let output = if check_install_version(current.as_ref(), &release, host)? {
         eprintln!(
             "Already installed {} v{} on {}",
             display::package_id(selected),
             release["version"].as_str().unwrap(),
-            display::identity(endpoint.name())
+            display::identity(host)
         );
-        let mut output = success(current.as_ref().unwrap(), &release, endpoint.name())?;
+        let mut output = success(current.as_ref().unwrap(), &release, host)?;
         output["unchanged"] = true.into();
         output
     } else {
@@ -792,15 +787,162 @@ pub(super) async fn run(
             },
             display::package_id(release["id"].as_str().unwrap()),
             release["version"].as_str().unwrap(),
-            display::identity(endpoint.name())
+            display::identity(host)
         );
-        wait_for_install(install(&endpoint, &owner, &release)).await?
+        wait_for_install(install(&endpoint, &owner, &release, current.is_some())).await?
     };
     println!(
         "{}",
         serde_json::to_string(&display::package_output(output))
             .whatever_context("Failed to encode success output")?
     );
+    Ok(())
+}
+
+/// Collect the strongly connected component containing the selected package.
+fn removal_cycle(items: &[Value], selected: &str) -> Result<Vec<String>, Whatever> {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let mut ids = BTreeMap::new();
+    let mut outgoing = BTreeMap::new();
+    let mut incoming = BTreeMap::<&str, Vec<&str>>::new();
+    for item in items {
+        let id = item["id"].as_str().unwrap_or_default();
+        let name = package_name(id);
+        ensure_whatever!(
+            ids.insert(name, id).is_none(),
+            "Duplicate package name in installed catalog"
+        );
+        let dependencies = item["dependencies"]
+            .as_array()
+            .whatever_context("Missing dependencies in installed package catalog")?;
+        let mut edges = Vec::with_capacity(dependencies.len());
+        for dependency in dependencies {
+            let dependency = dependency["name"]
+                .as_str()
+                .filter(|name| valid_name(name))
+                .whatever_context("Invalid dependency name in installed package catalog")?;
+            edges.push(dependency);
+            incoming.entry(dependency).or_default().push(name);
+        }
+        outgoing.insert(name, edges);
+    }
+    let name = package_name(selected);
+    ensure_whatever!(
+        ids.get(name) == Some(&selected),
+        "Installed package changed while reading its dependencies; no package was changed"
+    );
+
+    fn reachable<'a>(node: &'a str, edges: &BTreeMap<&'a str, Vec<&'a str>>) -> BTreeSet<&'a str> {
+        let mut seen = BTreeSet::new();
+        let mut pending = vec![node];
+        while let Some(node) = pending.pop() {
+            if seen.insert(node)
+                && let Some(adjacent) = edges.get(node)
+            {
+                pending.extend(adjacent);
+            }
+        }
+        seen
+    }
+
+    let forward = reachable(name, &outgoing);
+    let reverse = reachable(name, &incoming);
+    let component = forward
+        .intersection(&reverse)
+        .copied()
+        .collect::<BTreeSet<_>>();
+    if component.len() < 2 {
+        return Ok(Vec::new());
+    }
+    if component.iter().any(|member| {
+        incoming
+            .get(member)
+            .into_iter()
+            .flatten()
+            .any(|depender| !component.contains(depender))
+    }) {
+        whatever!(
+            "The dependency cycle for {} is required by another installed package; no package was changed",
+            display::package_id(selected)
+        );
+    }
+    Ok(component
+        .into_iter()
+        .map(|name| ids[name].to_owned())
+        .collect())
+}
+
+pub(super) async fn uninstall(targets: Vec<String>, id: Option<String>) -> Result<(), Whatever> {
+    let targets = targets
+        .into_iter()
+        .map(|target| normalize_target(&target))
+        .collect::<Vec<_>>();
+    for target in &targets {
+        validate_input(target, None)?;
+    }
+    let home = DhttpHome::load(HomeScope::User)
+        .whatever_context("Failed to load the identity home; configure an identity or use --id")?;
+    let profile = identity(&home, id).await?;
+    init_network().await?;
+    let endpoint = genmeta_identity::endpoint::load_with_ocsp(profile.path()).await
+        .whatever_context("Selected identity credentials are incomplete or invalid; configure an identity or use --id")?;
+    let owner = local_owner(&endpoint)?;
+    let mut selected = Vec::new();
+    for target in &targets {
+        let Some(current) = catalog(&endpoint, &owner, Some(target), true, false).await? else {
+            whatever!("Package {} is not installed", display::package_id(target));
+        };
+        selected.push(current);
+    }
+    let mut batch = selected
+        .iter()
+        .map(|item| item["id"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    if let [only] = batch.as_slice() {
+        let items = catalog(&endpoint, &owner, None, false, false)
+            .await?
+            .unwrap();
+        let cycle = removal_cycle(items.as_array().unwrap(), only)?;
+        if cycle.is_empty() {
+            let output =
+                tokio::time::timeout(RESOLUTION_TIMEOUT, remove(&endpoint, &owner, &selected[0]))
+                    .await
+                    .whatever_context("Removal timed out; query the catalog before retrying")??;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&display::package_output(output))
+                    .whatever_context("Cannot encode package result")?
+            );
+            return Ok(());
+        }
+        batch = cycle;
+    }
+    ensure_whatever!(
+        (1..=100).contains(&batch.len()),
+        "Batch removal requires 1 to 100 packages"
+    );
+    let distinct = batch.iter().collect::<std::collections::BTreeSet<_>>();
+    ensure_whatever!(
+        distinct.len() == batch.len(),
+        "Duplicate package requested; no package was changed"
+    );
+    let body = serde_json::to_vec(&json!({"packages": &batch}))
+        .whatever_context("Cannot encode package removal")?;
+    host_exchange(
+        &endpoint,
+        &owner,
+        http::Method::DELETE,
+        "/std/sys/package",
+        body,
+        "application/json",
+    )
+    .await?;
+    let output = batch
+        .iter()
+        .map(|id| display::package_id(id))
+        .collect::<Vec<_>>();
+    println!("Uninstalled {}", output.join(", "));
     Ok(())
 }
 
@@ -815,17 +957,20 @@ pub(super) async fn host_request(
     let home = DhttpHome::load(HomeScope::User).whatever_context("Cannot load identity home")?;
     let profile = identity(&home, id).await?;
     init_network().await?;
-    let endpoint = dhttp::Endpoint::load_from_with_ocsp(profile.path())
+    let endpoint = genmeta_identity::endpoint::load_with_ocsp(profile.path())
         .await
         .whatever_context("Cannot load selected identity credentials")?;
-    let authority = endpoint
-        .local_authority()
-        .whatever_context("Cannot read identity")?;
-    let ski =
-        dhttp_home::certificate::extract_dhttp_subject_key_identifier(authority.certificates())
-            .whatever_context("Cannot read identity owner")?;
-    let owner = ski.owner_hash().clone();
+    let owner = local_owner(&endpoint)?;
     host_exchange(&endpoint, &owner, method, path, body, content_type).await
+}
+
+fn local_owner(endpoint: &dhttp::Endpoint) -> Result<OwnerHash, Whatever> {
+    let identity = endpoint
+        .identity()
+        .whatever_context("Missing local identity credentials")?;
+    let ski = dhttp_identity::identity::extract_dhttp_subject_key_identifier(identity.cert_chain())
+        .whatever_context("Local credentials have no valid owner hash")?;
+    Ok(ski.owner_hash().clone())
 }
 
 async fn host_exchange(
@@ -836,38 +981,45 @@ async fn host_exchange(
     body: Vec<u8>,
     content_type: &'static str,
 ) -> Result<Value, Whatever> {
+    let host = endpoint
+        .name()
+        .whatever_context("Selected endpoint has no identity")?;
     tokio::time::timeout(INSTALL_TIMEOUT, async {
-        let request = http::Request::builder()
+        let deleting = method == http::Method::DELETE;
+        let mut request = http::Request::builder()
             .method(method)
-            .uri(uri(endpoint.name(), path)?)
-            .header(header::CONTENT_TYPE, content_type)
-            .header(header::ACCEPT, "application/json")
-            .body(dhttp::WndBuf::new(64 * 1024))
+            .uri(uri(host, path)?)
+            .header(header::ACCEPT, "application/json");
+        if !body.is_empty() {
+            request = request.header(header::CONTENT_TYPE, content_type);
+        }
+        let mut request = request
+            .body(http_body_util::Full::new(bytes::Bytes::from(body)))
             .whatever_context("Invalid host request")?;
-        let (mut writer, response) = endpoint
-            .from_request(request)
-            .expect_remote_owner_hash(owner.clone())
-            .await
-            .whatever_context(format!(
-                "Cannot connect to selected Pishoo service. {SERVICE}"
-            ))?;
-        let upload = async {
-            writer.write_all(&body).await.map_err(dhttp::Error::from)?;
-            writer.shutdown().await.map_err(dhttp::Error::from)
-        };
+        request.extensions_mut().insert(owner.clone());
+        let (upload, response) = endpoint.exchange(request).await.whatever_context(format!(
+            "Cannot connect to selected Pishoo service. {SERVICE}"
+        ))?;
         let (_, response) = tokio::try_join!(upload, response).whatever_context(
             "Request failed; a write outcome may be unknown. Inspect the service before retrying",
         )?;
-        verify_remote(&response, endpoint.name(), owner)?;
+        verify_remote(&response, host, owner)?;
         let status = response.status();
+        let has_content_type = response.headers().contains_key(header::CONTENT_TYPE);
         let bytes = read_body(response).await?;
+        let expected = if deleting {
+            StatusCode::NO_CONTENT
+        } else {
+            StatusCode::OK
+        };
         ensure_whatever!(
-            matches!(
-                status,
-                StatusCode::OK | StatusCode::CREATED | StatusCode::NO_CONTENT
-            ),
+            status == expected,
             "Pishoo returned HTTP {status}: {}",
-            String::from_utf8_lossy(&bytes)
+            host_error(&bytes)
+        );
+        ensure_whatever!(
+            !deleting || !has_content_type && bytes.is_empty(),
+            "Invalid Pishoo removal receipt: expected an empty 204 without Content-Type"
         );
         if bytes.is_empty() {
             Ok(Value::Null)
@@ -879,6 +1031,19 @@ async fn host_exchange(
     .whatever_context(
         "Request timed out; a write may still complete. Inspect the service before retrying",
     )?
+}
+
+fn host_error(bytes: &[u8]) -> String {
+    serde_json::from_slice::<Value>(bytes)
+        .ok()
+        .and_then(|value| {
+            Some(format!(
+                "{}: {}",
+                value["error"].as_str()?,
+                value["message"].as_str()?
+            ))
+        })
+        .unwrap_or_else(|| String::from_utf8_lossy(bytes).into_owned())
 }
 
 #[cfg(test)]

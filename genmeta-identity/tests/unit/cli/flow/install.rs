@@ -144,7 +144,7 @@ async fn failed_validation_never_creates_or_saves_a_profile() {
         std::process::id()
     ));
     let _ = tokio::fs::remove_dir_all(&home_path).await;
-    let home = dhttp_home::DhttpHome::new(home_path.clone());
+    let home = crate::home::DhttpHome::new(home_path.clone());
     let name = DhttpName::try_from("alice.smith").unwrap();
     let mut invalid = detail();
     invalid.domain = "other.smith.dhttp.net".to_string();
@@ -155,7 +155,7 @@ async fn failed_validation_never_creates_or_saves_a_profile() {
             &invalid,
             &expectation(name.borrow()),
             KEY,
-            dhttp::log::cert::CertificateAction::Apply,
+            crate::cli::certificate_log::CertificateAction::Apply,
         )
         .await
         .is_err()

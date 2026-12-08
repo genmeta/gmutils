@@ -20,11 +20,10 @@ pub(crate) mod target;
 pub(crate) mod transcript;
 pub(crate) mod workspace;
 
-use dhttp_home::{DhttpHome, HomeScope};
-
 use crate::{
     cert_server::CertServer,
     cli::{Apply, Default, Error, Info, List, Renew},
+    home::{DhttpHome, HomeScope},
 };
 
 pub(crate) async fn run_apply(

@@ -23,7 +23,11 @@ pub(crate) fn classify_identity_attempt(
 
     match error {
         crate::cert_server::Error::DhttpEndpointFromProfile {
-            source: dhttp::Error::Home { .. } | dhttp::Error::Credentials { .. },
+            source:
+                crate::endpoint::LoadEndpointError::Profile { .. }
+                | crate::endpoint::LoadEndpointError::Identity { .. }
+                | crate::endpoint::LoadEndpointError::ReadOcsp { .. }
+                | crate::endpoint::LoadEndpointError::Credentials { .. },
         } => AuthAttemptDisposition::TryNext,
         crate::cert_server::Error::Request { .. }
         | crate::cert_server::Error::DhttpEndpoint { .. }

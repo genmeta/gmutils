@@ -15,7 +15,7 @@ fn command(args: &[&str]) -> Command {
 }
 
 #[tokio::test]
-async fn mount_cli_lists_and_patches_without_listen_fields() {
+async fn mount_cli_lists_and_puts_without_listen_fields() {
     let calls = RefCell::new(Vec::new());
     for args in [
         vec!["mount"],
@@ -29,7 +29,7 @@ async fn mount_cli_lists_and_patches_without_listen_fields() {
     ] {
         run_with(command(&args), |id, method, path, body| {
             calls.borrow_mut().push((id, method, path, body));
-            ready(Ok(json!([])))
+            ready(Ok(json!({"items": []})))
         })
         .await
         .unwrap();
@@ -38,10 +38,10 @@ async fn mount_cli_lists_and_patches_without_listen_fields() {
     assert_eq!(calls.len(), 2);
     assert_eq!(
         calls[0],
-        (None, Method::GET, "/std/sys/mount".into(), Vec::new())
+        (None, Method::GET, "/std/sys/mount/list".into(), Vec::new())
     );
     assert_eq!(calls[1].0.as_deref(), Some("alice.smith"));
-    assert_eq!(calls[1].1, Method::PATCH);
+    assert_eq!(calls[1].1, Method::PUT);
     assert_eq!(calls[1].2, "/std/sys/mount");
     assert_eq!(
         serde_json::from_slice::<Value>(&calls[1].3).unwrap(),

@@ -112,7 +112,7 @@ updated = f'http://127.0.0.1:{upstream.server_port}/updated'
 exact = '= ' + prefix + '/a&b'
 original_listen = json.loads(run('listen query', ['listen', '--id', identity]).stdout)['listen']
 original_mounts = mounts()
-original_acl = json.loads(curl('ACL snapshot', '/std/acl/access'))
+original_acl = json.loads(curl('ACL snapshot', '/std/acl/rule/list'))
 original_packages = json.loads(run('package list', ['install', '--list', '--id', identity]).stdout)
 proxy = None
 try:
@@ -266,7 +266,7 @@ finally:
     save()
 assert not cleanup_errors, cleanup_errors
 assert mounts() == original_mounts
-assert json.loads(curl('ACL restored', '/std/acl/access')) == original_acl
+assert json.loads(curl('ACL restored', '/std/acl/rule/list')) == original_acl
 assert json.loads(run('package catalog unchanged', ['install', '--list', '--id', identity]).stdout) == original_packages
 assert json.loads(run('listen restored', ['listen', '--id', identity]).stdout)['listen'] == original_listen
 complete = True

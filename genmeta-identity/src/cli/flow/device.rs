@@ -1,7 +1,7 @@
 #[cfg(target_os = "linux")]
 use std::fs;
 
-use dhttp_home::HomeScope;
+use crate::home::HomeScope;
 
 const MAX_DEVICE_NAME_LEN: usize = 128;
 const UNKNOWN_USER: &str = "unknown-user";

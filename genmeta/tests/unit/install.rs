@@ -348,7 +348,11 @@ async fn identity_resolution_never_picks_the_first_directory_or_falls_back_to_an
         "first.dhttp.net"
     );
     // Resolving a directory is not enough to create an authenticated Endpoint.
-    assert!(dhttp::Endpoint::load_from(explicit.path()).await.is_err());
+    assert!(
+        genmeta_identity::endpoint::load(explicit.path())
+            .await
+            .is_err()
+    );
     assert!(!profile_path.join("config.db").exists());
     assert!(!profile_path.join("app").exists());
     assert!(!profile_path.join("lib").exists());
@@ -375,6 +379,18 @@ fn package_cli_is_top_level_and_has_no_app_or_lib_selection() {
             assert!(Options::try_parse_from(["genmeta", operation, "workspace", removed]).is_err());
         }
     }
+    let parsed = Options::try_parse_from([
+        "genmeta",
+        "uninstall",
+        "std/comm/group",
+        "std/comm/message",
+        "--id",
+        "alice",
+    ])
+    .unwrap();
+    assert!(
+        matches!(parsed, Options::Package(PackageCommand::Uninstall { targets, .. }) if targets == ["std/comm/group", "std/comm/message"])
+    );
     assert!(Options::try_parse_from(["genmeta", "install", "--list"]).is_ok());
     assert!(Options::try_parse_from(["genmeta", "install", "--info", "workspace"]).is_ok());
     for args in [
@@ -482,7 +498,7 @@ fn both_store_and_service_require_the_expected_name_and_owner() {
     )
     .collect::<Result<Vec<_>, _>>()
     .unwrap();
-    let owner = dhttp_home::certificate::extract_dhttp_subject_key_identifier(&certificates)
+    let owner = dhttp_identity::identity::extract_dhttp_subject_key_identifier(&certificates)
         .unwrap()
         .owner_hash()
         .clone();
@@ -519,7 +535,7 @@ fn both_store_and_service_require_the_expected_name_and_owner() {
     assert!(verify_peer(STORE, &[], STORE, &store_owner).is_err());
     let response = Response::new(
         http_body_util::Empty::<bytes::Bytes>::new()
-            .map_err(|never| match never {})
+            .map_err(Into::into)
             .boxed_unsync(),
     );
     assert!(verify_remote(&response, STORE, &store_owner).is_err());
@@ -529,14 +545,14 @@ fn both_store_and_service_require_the_expected_name_and_owner() {
 async fn response_body_is_bounded_and_preserves_plain_text_service_errors() {
     let response = Response::new(
         http_body_util::Full::new(bytes::Bytes::from_static(b"access denied"))
-            .map_err(|never| match never {})
+            .map_err(Into::into)
             .boxed_unsync(),
     );
     assert!(require_json(&response).is_err());
     assert_eq!(read_body(response).await.unwrap(), b"access denied");
     let response = Response::new(
         http_body_util::Full::new(bytes::Bytes::from(vec![b' '; JSON_LIMIT + 1]))
-            .map_err(|never| match never {})
+            .map_err(Into::into)
             .boxed_unsync(),
     );
     assert!(report(read_body(response).await.unwrap_err()).contains("2 MiB"));
@@ -604,6 +620,15 @@ impl std::fmt::Display for HostResolver {
         f.write_str("host API loopback fixture")
     }
 }
+impl dhttp::resolve::Publish for HostResolver {
+    fn publish<'a>(
+        &'a self,
+        _: &mut dyn Iterator<Item = dhttp::resolve::EndpointAddr>,
+    ) -> dhttp::resolve::PublishFuture<'a> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
 impl dhttp::resolve::Resolve for HostResolver {
     fn lookup<'a>(
         &'a self,
@@ -625,13 +650,14 @@ impl dhttp::resolve::Resolve for HostResolver {
 async fn host_api_commands_authenticate_and_preserve_methods_bodies_and_errors() {
     use std::sync::{Arc, Mutex};
 
-    use qprotocol::{Dock, UdpSocket};
+    use qprotocol::Dock;
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join(".dhttp");
     host_credentials::generate(&home, &[("alice", "alice.dhttp.net", &"a".repeat(64))]);
-    let peer = Arc::new(UdpSocket::bind("127.0.0.1:0".parse().unwrap()).unwrap());
-    Dock::global().add(peer.clone()).unwrap().unwrap();
-    dhttp::DhttpNetwork::init().await.unwrap();
+    let peer = Dock::global()
+        .ephemeral_socket("127.0.0.1:0".parse().unwrap())
+        .unwrap();
+    dhttp::init().await.unwrap();
     let ca = std::fs::read(home.join("ca.crt")).unwrap();
     qtls::RootCerts::set(
         rustls_pemfile::certs(&mut ca.as_slice())
@@ -639,15 +665,15 @@ async fn host_api_commands_authenticate_and_preserve_methods_bodies_and_errors()
             .unwrap(),
     )
     .unwrap();
-    dhttp::resolve::Resolver::add(Arc::new(HostResolver(
-        dhttp::resolve::EndpointAddr::direct(peer.local_addr().unwrap()),
+    qdns::NameService::add(Arc::new(HostResolver(
+        dhttp::resolve::EndpointAddr::direct(peer.socket().address()),
     )));
     let profile = IdentityProfile::try_from(home.join("alice")).unwrap();
-    let endpoint = dhttp::Endpoint::new(
+    let endpoint = dhttp::Endpoint::from(
         qbase::endpoint::Endpoint::new(
             "alice.dhttp.net",
-            profile.load_certs().await.unwrap(),
-            profile.load_key().await.unwrap(),
+            profile.load_certificates().await.unwrap(),
+            profile.load_private_key().await.unwrap(),
             profile.load_ocsp().await.unwrap(),
         )
         .unwrap(),
@@ -671,11 +697,11 @@ async fn host_api_commands_authenticate_and_preserve_methods_bodies_and_errors()
                         assert_eq!(peer.name(), "alice.dhttp.net");
                         let method = request.method().clone();
                         let path = request.uri().path_and_query().unwrap().to_string();
-                        if path == "/std/sys/pkg/install" {
+                        if path == "/std/sys/package" {
                             assert_eq!(method, http::Method::POST);
                             assert_eq!(request.headers()[header::CONTENT_TYPE], "application/json");
                         }
-                        if path == "/std/sys/pkg?name=demo" && method == http::Method::DELETE {
+                        if path == "/std/sys/package/demo" && method == http::Method::DELETE {
                             assert_eq!(request.headers()["expected-package-id"], "alice.dhttp.net/demo");
                         }
                         let bytes = request.into_body().collect().await?.to_bytes();
@@ -683,21 +709,29 @@ async fn host_api_commands_authenticate_and_preserve_methods_bodies_and_errors()
                             .lock()
                             .unwrap()
                             .push((method.clone(), path.clone(), bytes.to_vec()));
-                        let (status, value) = if path == "/std/sys/pkg/install" && serde_json::from_slice::<Value>(&bytes).unwrap()["name"] == "demo" {
+                        let (status, value) = if path == "/std/sys/package" && serde_json::from_slice::<Value>(&bytes).unwrap()["name"] == "demo" {
                             (
                                 StatusCode::OK,
                                 json!({"has_app":true,"id":"alice.dhttp.net/demo","version":"1.0.0","entry":"/"}),
                             )
-                        } else if path == "/std/sys/pkg/install" {
+                        } else if path == "/std/sys/package" {
                             (
                                 StatusCode::BAD_REQUEST,
                                 json!({"error":"invalid signature"}),
                             )
-                        } else if path == "/std/sys/pkg?name=demo" {
+                        } else if path == "/std/sys/package/demo" && method == http::Method::PUT {
+                            assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(),
+                                json!({"author":"alice.dhttp.net","name":"demo","version":"1.1.0"}));
+                            (StatusCode::OK, json!({"id":"alice.dhttp.net/demo","version":"1.1.0"}))
+                        } else if path == "/std/sys/package/list" {
+                            assert_eq!(method, http::Method::GET);
+                            assert!(bytes.is_empty());
+                            (StatusCode::OK, json!({"items":[{"id":"alice.dhttp.net/demo","author":"alice.dhttp.net","is_root":true,"version":"1.0.0","dependencies":[]}]}))
+                        } else if path == "/std/sys/package/demo" {
                             assert!(bytes.is_empty());
                             if method == http::Method::DELETE {
                                 (StatusCode::NO_CONTENT, Value::Null)
-                            } else if requests.lock().unwrap().iter().any(|(method, path, _)| method == http::Method::DELETE && path == "/std/sys/pkg?name=demo") {
+                            } else if requests.lock().unwrap().iter().any(|(method, path, _)| method == http::Method::DELETE && path == "/std/sys/package/demo") {
                                 (StatusCode::NOT_FOUND, Value::Null)
                             } else {
                                 (StatusCode::OK, json!({"has_app":true,"id":"alice.dhttp.net/demo","name":"demo","version":"1.0.0","entry":"/"}))
@@ -706,46 +740,47 @@ async fn host_api_commands_authenticate_and_preserve_methods_bodies_and_errors()
                             assert_eq!(method, http::Method::DELETE);
                             assert!(bytes.is_empty());
                             (StatusCode::NO_CONTENT, Value::Null)
+                        } else if path == "/std/sys/mount/list" {
+                            assert_eq!(method, http::Method::GET);
+                            (StatusCode::OK, json!({"items":[]}))
                         } else {
                             assert_eq!(path, "/std/sys/mount");
-                            (StatusCode::OK, json!([]))
+                            assert_eq!(method, http::Method::PUT);
+                            (StatusCode::OK, json!({"items":[]}))
                         };
                         let body = http_body_util::Full::new(bytes::Bytes::from(
                             if status == StatusCode::NO_CONTENT { Vec::new() } else { serde_json::to_vec(&value).unwrap() },
                         ))
-                        .map_err(|never| match never {})
-                        .boxed_unsync();
-                        Ok::<_, dhttp::BoxError>(
-                            http::Response::builder()
-                                .status(status)
-                                .header(header::CONTENT_TYPE, "application/json")
-                                .header("package-id", "alice.dhttp.net/demo")
-                                .body(body)
-                                .unwrap(),
-                        )
+                                                .boxed_unsync();
+                        let mut response = http::Response::builder()
+                            .status(status)
+                            .header("package-id", "alice.dhttp.net/demo");
+                        if status != StatusCode::NO_CONTENT {
+                            response = response.header(header::CONTENT_TYPE, "application/json");
+                        }
+                        Ok::<_, dhttp::BoxError>(response.body(body).unwrap())
                     }
                 }
             }),
         )
-        .await
         .unwrap();
-    let authority = endpoint.local_authority().unwrap();
+    let authority = endpoint.local_authority().unwrap().unwrap();
     let owner =
-        dhttp_home::certificate::extract_dhttp_subject_key_identifier(authority.certificates())
+        dhttp_identity::identity::extract_dhttp_subject_key_identifier(authority.certificates())
             .unwrap()
             .owner_hash()
             .clone();
     let app = release("alice.dhttp.net", "demo", "app", "1.0.0");
-    let result = install(&endpoint, &owner, &app).await.unwrap();
+    let result = install(&endpoint, &owner, &app, false).await.unwrap();
     assert!(result.get("kind").is_none());
     let lib = release("alice.dhttp.net", "broken", "lib", "1.0.0");
-    let error = install(&endpoint, &owner, &lib).await.unwrap_err();
+    let error = install(&endpoint, &owner, &lib, false).await.unwrap_err();
     assert!(report(error).contains("invalid signature"));
     assert_eq!(
         requests.lock().unwrap()[0],
         (
             http::Method::POST,
-            "/std/sys/pkg/install".into(),
+            "/std/sys/package".into(),
             br#"{"author":"alice.dhttp.net","name":"demo","version":"1.0.0"}"#.to_vec()
         )
     );
@@ -753,21 +788,21 @@ async fn host_api_commands_authenticate_and_preserve_methods_bodies_and_errors()
         host_exchange(
             &endpoint,
             &owner,
-            http::Method::PATCH,
+            http::Method::PUT,
             "/std/sys/mount",
             br#"{"location":"/api","proxy_pass":"127.0.0.1:8080"}"#.to_vec(),
             "application/json"
         )
         .await
         .unwrap(),
-        json!([])
+        json!({"items":[]})
     );
-    assert_eq!(requests.lock().unwrap()[2].0, http::Method::PATCH);
+    assert_eq!(requests.lock().unwrap()[2].0, http::Method::PUT);
     host_exchange(
         &endpoint,
         &owner,
         http::Method::GET,
-        "/std/sys/mount",
+        "/std/sys/mount/list",
         Vec::new(),
         "application/json",
     )
@@ -797,7 +832,7 @@ async fn host_api_commands_authenticate_and_preserve_methods_bodies_and_errors()
         );
         assert_eq!(
             calls[3],
-            (http::Method::GET, "/std/sys/mount".into(), Vec::new())
+            (http::Method::GET, "/std/sys/mount/list".into(), Vec::new())
         );
         assert_eq!(calls[4], (http::Method::DELETE, unmount.into(), Vec::new()));
     }
@@ -807,7 +842,7 @@ async fn host_api_commands_authenticate_and_preserve_methods_bodies_and_errors()
         .unwrap();
     assert!(check_install_version(Some(&saved), &app, "zero.ai.dhttp.net").unwrap());
     assert_eq!(
-        display::package_output(success(&saved, &app, endpoint.name()).unwrap())["entry_url"],
+        display::package_output(success(&saved, &app, endpoint.name().unwrap()).unwrap())["entry_url"],
         "https://alice~/app/demo/"
     );
     let removed = display::package_output(remove(&endpoint, &owner, &saved).await.unwrap());
@@ -827,7 +862,21 @@ async fn host_api_commands_authenticate_and_preserve_methods_bodies_and_errors()
         .unwrap()
         .is_none()
     );
-    assert_eq!(requests.lock().unwrap().len(), 8);
+    let all = super::catalog(&endpoint, &owner, None, false, false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(all[0]["id"], "alice.dhttp.net/demo");
+    let updated = release("alice.dhttp.net", "demo", "app", "1.1.0");
+    assert_eq!(
+        install(&endpoint, &owner, &updated, true).await.unwrap()["version"],
+        "1.1.0"
+    );
+    assert_eq!(
+        host_package_path("alice.dhttp.net/std/comm/demo"),
+        "/std/sys/package/std/comm/demo"
+    );
+    assert_eq!(requests.lock().unwrap().len(), 10);
     drop(listening);
 }
 
@@ -1035,4 +1084,32 @@ async fn std_namespace_names_resolve_as_complete_store_names() {
         requests[1],
         "/store/v1/packages/dev.genmeta.tech.dhttp.net/std/profile/versions/0.3.1"
     );
+}
+
+#[test]
+fn uninstall_uses_only_the_closed_component_of_the_selected_package() {
+    let group = "std/comm/group";
+    let message = "std/comm/message";
+    let profile = "std/profile";
+    let author = "dev.genmeta.tech.dhttp.net";
+    let fixture = |name, deps: &[&str]| json!({"id": format!("{author}/{name}"), "dependencies": deps.iter().map(|name| json!({"name":name})).collect::<Vec<_>>()});
+    let mut items = vec![
+        fixture(group, &[message, profile]),
+        fixture(message, &[group]),
+        fixture(profile, &[]),
+    ];
+    assert_eq!(
+        removal_cycle(&items, &format!("{author}/{group}")).unwrap(),
+        [format!("{author}/{group}"), format!("{author}/{message}"),]
+    );
+    assert!(
+        removal_cycle(&items, &format!("{author}/{profile}"))
+            .unwrap()
+            .is_empty()
+    );
+    assert!(removal_cycle(&items, "admin.dhttp.net/std/comm/group").is_err());
+
+    items.push(fixture("workspace", &[message]));
+    let error = removal_cycle(&items, &format!("{author}/{group}")).unwrap_err();
+    assert!(report(error).contains("required by another installed package"));
 }

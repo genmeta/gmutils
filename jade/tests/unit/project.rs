@@ -37,10 +37,6 @@ fn reads_frontends_without_a_frontend_section() {
         }
         let (_, manifest) = read(root.path()).unwrap();
         assert_eq!(manifest.frontend.as_deref(), Some(Path::new(source)));
-        assert_eq!(
-            manifest.metadata("alice.dhttp.net").unwrap().1["entry"],
-            "/"
-        );
         assert!(manifest.backend.is_none());
         std::fs::write(
             &manifest_path,
@@ -104,9 +100,7 @@ fn reads_backend_projects_without_a_backend_section() {
         assert_eq!(manifest.backend.as_deref(), Some(Path::new(source)));
         assert!(
             manifest
-                .metadata("alice.dhttp.net")
-                .unwrap()
-                .1
+                .release_manifest("alice.dhttp.net")
                 .get("host")
                 .is_none()
         );
@@ -170,7 +164,7 @@ fn dependencies_are_exact_names_without_authors_or_published_paths() {
     std::fs::write(root.path().join("jade.toml"), manifest).unwrap();
     let (_, config) = read(root.path()).unwrap();
     assert_eq!(
-        config.metadata("alice.dhttp.net").unwrap().1["dependencies"],
+        config.release_manifest("alice.dhttp.net")["dependencies"],
         serde_json::json!([{"name":"child","version":"2.0.0"}])
     );
     std::fs::write(
@@ -204,7 +198,7 @@ fn standard_http_paths_follow_declarations_and_reserve_native_services() {
     ] {
         let document=serde_json::to_vec(&json!({"openapi":"3.1.0","info":{"title":"Python","version":"0.1.0"},"paths":{path:{"post":{"operationId":"execute","summary":"Execute","responses":{"200":{"description":"ok"}}}}}})).unwrap();
         let bytes = crate::pack::embedded_openapi(backend.to_vec(), Some(&document)).unwrap();
-        let result = validate_component(&bytes, "0.1.0", "dev.genmeta.tech.dhttp.net", "python");
+        let result = validate_component(&bytes, "0.1.0", "dev.genmeta.tech.dhttp.net");
         assert_eq!(result.is_ok(), accepted, "{path}: {result:?}");
     }
 }
@@ -220,32 +214,40 @@ fn accepts_verified_service_context_from_a_real_component() {
     }))
     .unwrap();
     let bytes = crate::pack::embedded_openapi(component, Some(&document)).unwrap();
-    validate_component(
-        &bytes,
-        "0.3.4",
-        "dev.genmeta.tech.dhttp.net",
-        "std/comm/message",
-    )
-    .unwrap();
+    validate_component(&bytes, "0.3.4", "dev.genmeta.tech.dhttp.net").unwrap();
 }
 
 #[test]
-fn parameterized_declarations_cannot_overlap_literal_or_parameter_routes() {
+fn overlapping_paths_require_a_strictly_more_specific_template() {
     let backend = include_bytes!("../fixtures/wasi-http-read-request-then-respond.wasm");
-    for second in ["/comm/group/list", "/comm/group/{name}"] {
-        let document=serde_json::to_vec(&json!({"openapi":"3.1.0","info":{"title":"Group","version":"0.1.0"},"paths":{
-            "/comm/group/{topic}":{"get":{"operationId":"group","summary":"Group","responses":{"200":{"description":"ok"}}}},
-            second:{"get":{"operationId":"other","summary":"Other","responses":{"200":{"description":"ok"}}}}
-        }})).unwrap();
+    let paths = [
+        ("/comm/message/{name}", "/comm/message/list", true),
+        ("/comm/message/history", "/comm/message/{name}", true),
+        (
+            "/comm/group/{topic}/member/list",
+            "/comm/group/{group}/member/{name}",
+            true,
+        ),
+        ("/comm/group/{topic}", "/comm/group/{name}", false),
+        (
+            "/comm/group/{topic}/member/owner",
+            "/comm/group/dev/member/{name}",
+            false,
+        ),
+        ("/a/{b}/c/d", "/a/b/{c}/{d}", false),
+    ];
+    for (first, second, accepted) in paths {
+        let operation = |id: &str| {
+            json!({"get": {"operationId":id,"summary":id,
+            "responses":{"200":{"description":"ok"}}}})
+        };
+        let document = serde_json::to_vec(&json!({
+            "openapi":"3.1.0","info":{"title":"Routes","version":"0.1.0"},
+            "paths":{first:operation("first"),second:operation("second")}
+        }))
+        .unwrap();
         let bytes = crate::pack::embedded_openapi(backend.to_vec(), Some(&document)).unwrap();
-        assert!(
-            validate_component(
-                &bytes,
-                "0.1.0",
-                "dev.genmeta.tech.dhttp.net",
-                "std/comm/group"
-            )
-            .is_err()
-        );
+        let result = validate_component(&bytes, "0.1.0", "dev.genmeta.tech.dhttp.net");
+        assert_eq!(result.is_ok(), accepted, "{first} and {second}: {result:?}");
     }
 }

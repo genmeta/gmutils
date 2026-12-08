@@ -1,12 +1,12 @@
 use std::{io::IsTerminal, path::Path};
 
-use dhttp_home::{DhttpHome, HomeScope};
 use snafu::{FromString, whatever};
 
 use super::{auth_plan::CandidateEvent, local};
 use crate::{
     cert_server::{CertServer, CertificateDetail, CertificateRenewalRequest},
     cli::{Error, Renew},
+    home::{DhttpHome, HomeScope},
 };
 
 const RENEWED: &str = "✔ Identity successfully renewed on this device.";
@@ -416,7 +416,7 @@ async fn renew_one(
             sequence: Some(preflight.sequence),
         },
         pending.key_pem(),
-        dhttp::log::cert::CertificateAction::Renew,
+        crate::cli::certificate_log::CertificateAction::Renew,
     )
     .await?;
     if let Err(error) = pending

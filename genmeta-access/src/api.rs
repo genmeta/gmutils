@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, str::FromStr};
+use std::{collections::BTreeSet, str::FromStr};
 
 use http::{Request, Response, StatusCode, Uri, uri::Authority};
 use serde::Deserialize;
@@ -7,7 +7,7 @@ use snafu::ResultExt;
 
 use crate::{
     Error,
-    cli::{Command, PathOperation},
+    cli::{Command, PathOperation, ReviewCommand},
     error,
 };
 
@@ -38,7 +38,8 @@ impl Method {
         }
     }
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum Effect {
     Allow,
     Deny,
@@ -54,15 +55,15 @@ impl Effect {
     }
 }
 
-// Wire DTOs are client-side types; the daccess service owns database and policy state.
 #[derive(Debug, Deserialize)]
-struct Effects {
-    allow: Vec<String>,
-    review: Vec<String>,
-    deny: Vec<String>,
+struct Rule {
+    grantee: String,
+    method: String,
+    path: String,
+    effect: Effect,
 }
-type RulesByMethod = BTreeMap<String, Effects>;
-type RulesByApi = BTreeMap<String, RulesByMethod>;
+
+const RULES: &str = "/std/acl/rule";
 
 pub(crate) trait Transport {
     async fn send(&self, request: Request<Vec<u8>>) -> Result<Response<Vec<u8>>, Error>;
@@ -106,61 +107,103 @@ impl<T: Transport> Api<'_, T> {
         let status = response.status();
         let body = response.into_body();
         if status != expected {
+            let detail = serde_json::from_slice::<Value>(&body)
+                .ok()
+                .and_then(|value| {
+                    Some(format!(
+                        "{}: {}",
+                        value["error"].as_str()?,
+                        value["message"].as_str()?
+                    ))
+                })
+                .unwrap_or_else(|| String::from_utf8_lossy(&body).into_owned());
             return Err(Error::Api {
                 status,
                 path: path.to_owned(),
                 message: if status == StatusCode::ACCEPTED {
                     format!(
                         "request is pending approval; the operation has not completed: {}",
-                        String::from_utf8_lossy(&body)
+                        detail
                     )
                 } else {
-                    String::from_utf8_lossy(&body).into_owned()
+                    detail
                 },
             });
         }
         Ok(body)
     }
-    async fn all_rules(&self) -> Result<RulesByApi, Error> {
+    async fn rules(&self, grantee: Option<&str>) -> Result<Vec<Rule>, Error> {
+        #[derive(serde::Deserialize)]
+        struct Rules {
+            items: Vec<Rule>,
+        }
+
+        let path = match grantee {
+            Some(grantee) => format!("{RULES}/{}", urlencoding::encode(grantee)),
+            None => format!("{RULES}/list"),
+        };
         let body = self
-            .request(http::Method::GET, "/std/acl/access", None, StatusCode::OK)
+            .request(http::Method::GET, &path, None, StatusCode::OK)
             .await?;
-        serde_json::from_slice(&body).context(error::JsonSnafu)
+        let Rules { items } = serde_json::from_slice(&body).context(error::JsonSnafu)?;
+        Ok(items)
     }
-    async fn path_rules(&self, path: &str) -> Result<RulesByMethod, Error> {
-        let body = self
-            .request(http::Method::GET, &access_path(path), None, StatusCode::OK)
-            .await?;
-        serde_json::from_slice(&body).context(error::JsonSnafu)
-    }
+
     async fn remove(&self, path: &str, method: &str, grantee: &str) -> Result<(), Error> {
         self.request(
             http::Method::DELETE,
-            &format!("/std/acl/allow?name={}", urlencoding::encode(grantee)),
-            Some(json!({ "method": method, "api": path })),
+            &rule_path(path, method, grantee),
+            None,
             StatusCode::NO_CONTENT,
         )
         .await?;
         Ok(())
     }
-    async fn clear(&self, path: &str, method: Option<&Method>) -> Result<usize, Error> {
-        let rules = self.path_rules(path).await?;
+
+    async fn clear(&self, paths: &[String], method: Option<&Method>) -> Result<usize, Error> {
+        let rules = self.rules(None).await?;
         let mut removed = 0;
-        for (rule_method, effects) in rules {
-            if method.is_some_and(|method| method.as_str() != rule_method) {
-                continue;
-            }
-            for grantee in effects
-                .allow
-                .into_iter()
-                .chain(effects.review)
-                .chain(effects.deny)
-            {
-                self.remove(path, &rule_method, &grantee).await?;
+        for rule in rules {
+            if paths.contains(&rule.path) && matches_method(&rule, method) {
+                self.remove(&rule.path, &rule.method, &rule.grantee).await?;
                 removed += 1;
             }
         }
         Ok(removed)
+    }
+
+    async fn json(&self, path: &str) -> Result<String, Error> {
+        let body = self
+            .request(http::Method::GET, path, None, StatusCode::OK)
+            .await?;
+        let value: Value = serde_json::from_slice(&body).context(error::JsonSnafu)?;
+        serde_json::to_string_pretty(&value).context(error::JsonSnafu)
+    }
+
+    async fn review(&self, command: ReviewCommand) -> Result<String, Error> {
+        const REVIEWS: &str = "/std/acl/review";
+        let (method, id, body) = match command {
+            ReviewCommand::List => return self.json(&format!("{REVIEWS}/list")).await,
+            ReviewCommand::Get { id } => return self.json(&format!("{REVIEWS}/{id}")).await,
+            ReviewCommand::Decide {
+                id,
+                decision,
+                remember,
+            } => (
+                http::Method::PATCH,
+                id,
+                Some(json!({"action":decision.as_str(),"remember":remember})),
+            ),
+            ReviewCommand::Remove { id } => (http::Method::DELETE, id, None),
+        };
+        self.request(
+            method,
+            &format!("{REVIEWS}/{id}"),
+            body,
+            StatusCode::NO_CONTENT,
+        )
+        .await?;
+        Ok(String::new())
     }
 }
 
@@ -198,37 +241,56 @@ fn display_identity(name: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-fn access_path(path: &str) -> String {
-    format!("/std/acl/access?api={}", urlencoding::encode(path))
-}
-
-fn render(rules: RulesByApi, method: Option<&Method>, wide: bool) -> String {
-    let mut output = String::new();
-    for (path, methods) in rules {
-        let mut displayed = false;
-        for (rule_method, effects) in methods {
-            if method.is_some_and(|method| method.as_str() != rule_method) {
-                continue;
-            }
-            for (effect, names) in [
-                ("allow", effects.allow),
-                ("review", effects.review),
-                ("deny", effects.deny),
-            ] {
-                for grantee in names {
-                    if wide {
-                        output.push_str(&format!("{path}\t{rule_method}\t{effect}\t{grantee}\n"));
-                    }
-                    displayed = true;
-                }
-            }
-        }
-        if !wide && displayed {
-            output.push_str(&format!("{path}\n"));
+fn rule_path(path: &str, method: &str, grantee: &str) -> String {
+    let mut target = format!(
+        "{RULES}/{}/{}",
+        urlencoding::encode(grantee),
+        urlencoding::encode(method)
+    );
+    if path != "/" {
+        for segment in path[1..].split('/') {
+            target.push('/');
+            target.push_str(&urlencoding::encode(segment));
         }
     }
-    if wide && !output.is_empty() {
-        output.insert_str(0, "PATH\tMETHOD\tEFFECT\tGRANTEE\n");
+    target
+}
+
+fn matches_method(rule: &Rule, method: Option<&Method>) -> bool {
+    method.is_none_or(|method| method.as_str() == rule.method)
+}
+
+fn render(mut rules: Vec<Rule>, method: Option<&Method>, wide: bool) -> String {
+    rules.retain(|rule| matches_method(rule, method));
+    if !wide {
+        return rules
+            .into_iter()
+            .map(|rule| rule.path)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(|path| format!("{path}\n"))
+            .collect();
+    }
+    rules.sort_by(|a, b| {
+        (&a.path, &a.method, a.effect.as_str(), &a.grantee).cmp(&(
+            &b.path,
+            &b.method,
+            b.effect.as_str(),
+            &b.grantee,
+        ))
+    });
+    if rules.is_empty() {
+        return String::new();
+    }
+    let mut output = String::from("PATH\tMETHOD\tEFFECT\tGRANTEE\n");
+    for rule in rules {
+        output.push_str(&format!(
+            "{}\t{}\t{}\t{}\n",
+            rule.path,
+            rule.method,
+            rule.effect.as_str(),
+            rule.grantee
+        ));
     }
     output
 }
@@ -241,12 +303,19 @@ pub(crate) async fn execute<T: Transport>(
     let api = Api { transport, server };
     match command {
         Command::Print { output } => Ok(output),
-        Command::List { wide, method } => Ok(render(api.all_rules().await?, method.as_ref(), wide)),
+        Command::List {
+            wide,
+            method,
+            grantee,
+        } => Ok(render(
+            api.rules(grantee.as_deref()).await?,
+            method.as_ref(),
+            wide,
+        )),
+        Command::PermissionList => return api.json("/std/acl/permission/list").await,
+        Command::Review(command) => return api.review(command).await,
         Command::RemovePaths { paths, method } => {
-            let mut removed = 0;
-            for path in &paths {
-                removed += api.clear(path, method.as_ref()).await?;
-            }
+            let removed = api.clear(&paths, method.as_ref()).await?;
             Ok(format!(
                 "Removed {removed} policies across {} API prefixes.\n",
                 paths.len()
@@ -258,19 +327,20 @@ pub(crate) async fn execute<T: Transport>(
             operation,
         } => match operation {
             PathOperation::List => Ok(render(
-                BTreeMap::from([(path.clone(), api.path_rules(&path).await?)]),
+                api.rules(None)
+                    .await?
+                    .into_iter()
+                    .filter(|rule| rule.path == path)
+                    .collect(),
                 method.as_ref(),
                 true,
             )),
             PathOperation::Set { effect, grantee } => {
                 let method = method.unwrap_or(Method::Unspecified);
                 api.request(
-                    http::Method::POST,
-                    &access_path(&path),
-                    Some(json!({
-                        "method": method.as_str(),
-                        "effect": effect.as_str(), "grantee": grantee,
-                    })),
+                    http::Method::PUT,
+                    &rule_path(&path, method.as_str(), &grantee),
+                    Some(json!({"effect": effect.as_str()})),
                     StatusCode::NO_CONTENT,
                 )
                 .await?;
@@ -281,7 +351,9 @@ pub(crate) async fn execute<T: Transport>(
                 ))
             }
             PathOperation::Clear | PathOperation::Remove { all: true, .. } => {
-                let removed = api.clear(&path, method.as_ref()).await?;
+                let removed = api
+                    .clear(std::slice::from_ref(&path), method.as_ref())
+                    .await?;
                 Ok(format!("Removed {removed} policies at {path}.\n"))
             }
             PathOperation::Remove { grantees, .. } => {
