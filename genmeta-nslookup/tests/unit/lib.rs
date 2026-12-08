@@ -6,7 +6,10 @@ use super::*;
 fn options_accept_global_flag() {
     let options = Options::try_parse_from(["nslookup", "--global", "alice.smith", "mdns"]).unwrap();
 
-    assert_eq!(options.home_scope(), dhttp_home::HomeScope::Global);
+    assert_eq!(
+        options.home_scope(),
+        genmeta_identity::home::HomeScope::Global
+    );
 }
 
 #[test]

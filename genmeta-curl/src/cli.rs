@@ -1,9 +1,8 @@
 use std::{path::PathBuf, string::String as BindPattern};
 
 use clap::Parser;
-use ddns::DnsScheme;
-use dhttp_home as home;
 use dhttp_identity::name::DhttpName as Name;
+use genmeta_identity::{home, network::DnsScheme};
 use http::{HeaderName, HeaderValue, Method, Uri};
 use snafu::{OptionExt, ResultExt};
 

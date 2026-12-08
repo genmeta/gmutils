@@ -1,8 +1,5 @@
 //! Standard ZIP inspection and local signature verification.
-use std::{
-    collections::{BTreeMap, HashSet},
-    path::Path,
-};
+use std::path::Path;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use dhttp_identity::name::DhttpName;
@@ -12,7 +9,6 @@ use snafu::{FromString, OptionExt, ResultExt, Whatever, whatever};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 pub(crate) const PACKAGE_LIMIT: usize = 64 * 1024 * 1024;
-const JSON_LIMIT: usize = 1024 * 1024;
 
 pub(crate) async fn read_snapshot(path: &Path) -> Result<Vec<u8>, Whatever> {
     // O_NONBLOCK prevents a replacement FIFO from blocking before fstat; use the
@@ -69,19 +65,13 @@ pub(crate) fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str, Whatever>
         .whatever_context(format!("missing or invalid {key}"))
 }
 
-// Read bounded ZIP metadata for identity and request paths. This does not verify
-// the publisher signature; inspect_package performs that check before publication.
-pub(crate) fn manifest_identity(bytes: &[u8]) -> Result<Value, Whatever> {
-    let package = container(bytes)?;
-    let document =
-        serde_json::to_value(package.manifest()).whatever_context("invalid package manifest")?;
-    let wapm = &document["package"]["wapm"];
-    let id = text(wapm, "name")?;
-    let (author, name) = id
-        .split_once('/')
-        .whatever_context("manifest name must be author/name")?;
-    let mut result = json!({"id":id,"author":author,"name":name,"version":text(wapm, "version")?});
-    if let Some(repository) = wapm.get("repository") {
+// Extract identity independently of signature verification.
+pub(crate) fn manifest_identity(document: &Value) -> Result<Value, Whatever> {
+    let package = &document["package"];
+    let author = text(package, "author")?;
+    let name = text(package, "name")?;
+    let mut result = json!({"id":format!("{author}/{name}"),"author":author,"name":name,"version":text(package, "version")?});
+    if let Some(repository) = package.get("repository") {
         result["repository"] = repository.clone();
     }
     Ok(result)
@@ -99,52 +89,39 @@ pub(crate) async fn inspect_package(bytes: &[u8]) -> crate::error::Result<Value>
 /// Validate build artifacts independently of publication credentials.
 pub(crate) async fn inspect_contents(bytes: &[u8]) -> crate::error::Result<Value> {
     use crate::error::Error;
-    let package = container(bytes).map_err(|e| Error::new("E_PACKAGE_INVALID", e))?;
-    let mut metadata = manifest_identity(bytes).map_err(|e| Error::new("E_PACKAGE_INVALID", e))?;
-    (|| -> Result<Value, Whatever> {
-        let document = serde_json::to_value(package.manifest())
-            .whatever_context("invalid package manifest")?;
-        for key in ["title", "dependencies", "changelog", "entry", "docs"] {
-            if let Some(value) = document["package"]["pishoo"].get(key) {
-                metadata[key] = value.clone();
-            }
+    (|| -> Result<Value, Box<dyn std::error::Error>> {
+        let files = crate::archive::waz_read(bytes)
+            .map_err(|error| -> Box<dyn std::error::Error> { error })?;
+        let document = crate::archive::waz_manifest(&files)
+            .map_err(|error| -> Box<dyn std::error::Error> { error })?;
+        crate::archive::waz_layout(&files, &document)
+            .map_err(|error| -> Box<dyn std::error::Error> { error })?;
+        if document.get("signature").is_some() {
+            crate::archive::waz_signature(&files)
+                .map_err(|error| -> Box<dyn std::error::Error> { error })?;
         }
-        if let Some(dependencies) = metadata["dependencies"].as_array_mut() {
-            for dependency in dependencies {
-                if let Some(fields) = dependency.as_object_mut()
-                    && let Some(author) = fields.remove("publisher")
-                {
-                    fields.insert("author".into(), author);
-                }
-            }
-        }
-        for key in ["description", "license", "repository"] {
-            if let Some(value) = document["package"]["wapm"].get(key) {
-                metadata[key] = value.clone();
-            }
-        }
-        crate::pack::validate_metadata(
-            &document["package"]["wapm"],
-            &document["package"]["pishoo"],
-            package.get_atom("backend").is_some(),
-        )
-        .map_err(|error| Whatever::without_source(error.to_string()))?;
-        if let Some(backend) = package.get_atom("backend") {
+        let backend = crate::archive::waz_backend(&files);
+        crate::pack::validate_metadata(&document, backend.is_some())?;
+        let mut metadata = manifest_identity(&document)?;
+        if let Some(backend) = backend {
             crate::project::validate_component(
-                &backend,
+                backend,
                 text(&metadata, "version")?,
                 text(&metadata, "author")?,
-                text(&metadata, "name")?,
-            )
-            .map_err(|error| Whatever::without_source(error.to_string()))?;
+            )?;
+        }
+        for key in ["title", "description", "license"] {
+            metadata[key] = document["package"][key].clone();
+        }
+        metadata["changelog"] = document["package"]["release-notes"].clone();
+        metadata["dependencies"] = document["dependencies"].clone();
+        if let Some(docs) = document.get("docs") {
+            metadata["docs"] = docs.clone();
+        }
+        if files.contains_key("web/index.html") {
+            metadata["entry"] = "/".into();
         }
         version_path(&metadata)?;
-        if (package.get_volume("public").is_some() && document["package"]["pishoo"]["entry"] != "/")
-            || (package.get_volume("public").is_none()
-                && document["package"]["pishoo"].get("entry").is_some())
-        {
-            whatever!("entry must match the public mapping");
-        }
         Ok(metadata)
     })()
     .map_err(|e| Error::new("E_PACKAGE_INVALID", e))
@@ -193,7 +170,7 @@ pub(crate) fn owner_hash(
     certificates: &[rustls::pki_types::CertificateDer<'_>],
 ) -> Result<String, Whatever> {
     Ok(
-        dhttp_home::certificate::extract_dhttp_subject_key_identifier(certificates)
+        dhttp_identity::identity::extract_dhttp_subject_key_identifier(certificates)
             .whatever_context("invalid identity owner_hash")?
             .owner_hash()
             .as_str()
@@ -253,14 +230,19 @@ fn verify_signature(bytes: &[u8], author: &str) -> Result<(), Whatever> {
     let (_, certificate) = x509_parser::parse_x509_certificate(certificates[0].as_ref())
         .whatever_context("invalid signer certificate")?;
     let signature = STANDARD
-        .decode(text(&envelope, "signature")?)
+        .decode(text(&envelope, "value")?)
         .whatever_context("invalid signature encoding")?;
     if signature.is_empty() || signature.len() > 8192 {
         whatever!("invalid signature size");
     }
-    let input = signature_input(bytes)?;
-    if !dhttp_home::certificate::verify_signature(certificate.public_key().raw, &input, &signature)
-        .whatever_context("unsupported author signing key")?
+    let input =
+        signature_input(&payload_digest(bytes)?).whatever_context("invalid payload digest")?;
+    if !dhttp_identity::identity::verify_signature(
+        certificate.public_key().raw.into(),
+        &input,
+        &signature,
+    )
+    .whatever_context("unsupported author signing key")?
     {
         whatever!("author signature verification failed");
     }
@@ -301,244 +283,10 @@ pub(crate) fn version_path(metadata: &Value) -> Result<String, Whatever> {
     ))
 }
 
-fn section_length(bytes: &[u8], offset: usize) -> Result<usize, Whatever> {
-    let raw: [u8; 8] = bytes
-        .get(offset..offset.saturating_add(8))
-        .whatever_context("truncated WEBC length")?
-        .try_into()
-        .unwrap();
-    usize::try_from(u64::from_le_bytes(raw)).whatever_context("WEBC length overflow")
-}
-
-// Validate the decoded in-memory resource projection. Incoming files must first
-// pass the standard ZIP parser; raw WEBC publication packages are rejected.
-fn container(bytes: &[u8]) -> Result<webc::Container, Whatever> {
-    let projection = crate::archive::waz_convert(bytes)
-        .map_err(|error| Whatever::without_source(error.to_string()))?;
-    let bytes = projection.as_slice();
-    if bytes.len() > PACKAGE_LIMIT
-        || bytes.get(..8) != Some(b"\0webc003")
-        || bytes.get(8) != Some(&2)
-    {
-        whatever!("expected a bounded WEBC v3 package");
-    }
-    let end = 17usize
-        .checked_add(section_length(bytes, 9)?)
-        .filter(|end| *end <= bytes.len() && *end <= JSON_LIMIT)
-        .whatever_context("invalid WEBC index size")?;
-    let section = webc::v3::read::Section::parse(2, None, bytes[17..end].to_vec().into())
-        .whatever_context("invalid WEBC index")?;
-    let index = section
-        .as_index()
-        .whatever_context("missing WEBC index")?
-        .index()
-        .whatever_context("invalid WEBC index")?;
-    if !index.signature.is_none() || !index.signature.value.is_empty() || index.volumes.len() > 3 {
-        whatever!("unsupported WEBC signature or volumes");
-    }
-    let mut spans = BTreeMap::new();
-    for (tag, name, entry) in std::iter::once((1, "", &index.manifest))
-        .chain(std::iter::once((3, "", &index.atoms)))
-        .chain(
-            index
-                .volumes
-                .iter()
-                .map(|(name, entry)| (4, name.as_str(), entry)),
-        )
-    {
-        let stop = entry
-            .span
-            .start
-            .checked_add(entry.span.len)
-            .filter(|end| *end <= bytes.len())
-            .whatever_context("WEBC span exceeds input")?;
-        if entry.span.start < end
-            || entry.span.len < 41
-            || spans.insert(entry.span.start, stop).is_some()
-        {
-            whatever!("overlapping WEBC sections");
-        }
-        let raw = &bytes[entry.span.start..stop];
-        if raw[0] != tag || section_length(raw, 33)? != raw.len() - 41 {
-            whatever!("WEBC section disagrees with index");
-        }
-        let hash = Sha256::digest(&raw[41..]);
-        if raw[1..33] != hash[..] || entry.checksum != webc::v3::Checksum::sha256(hash.into()) {
-            whatever!("WEBC section checksum mismatch");
-        }
-        if tag == 1 && raw.len() > JSON_LIMIT {
-            whatever!("WEBC manifest exceeds 1 MiB");
-        }
-        if tag == 4 {
-            let name_end = 8usize
-                .checked_add(section_length(&raw[41..], 0)?)
-                .filter(|end| *end <= raw.len() - 41)
-                .whatever_context("invalid WEBC volume name")?;
-            if &raw[49..41 + name_end] != name.as_bytes() {
-                whatever!("WEBC volume name disagrees with index");
-            }
-        }
-    }
-    let mut position = end;
-    for (start, stop) in spans {
-        if start != position {
-            whatever!("unindexed or overlapping WEBC bytes");
-        }
-        position = stop;
-    }
-    if position != bytes.len() {
-        whatever!("unindexed trailing WEBC bytes");
-    }
-    let container =
-        webc::Container::from_bytes_and_version(bytes.to_vec().into(), webc::Version::V3)
-            .whatever_context("malformed WEBC package")?;
-    let manifest = container.manifest();
-    if !manifest.use_map.is_empty()
-        || !manifest.commands.is_empty()
-        || manifest.entrypoint.is_some()
-        || !manifest.bindings.is_empty()
-        || manifest.atoms.len() > 1
-        || manifest.atoms.keys().any(|name| name != "backend")
-        || manifest.atoms.len() != container.atoms().len()
-    {
-        whatever!("package supports one backend atom without commands or bindings");
-    }
-    let mappings = manifest
-        .filesystem()
-        .whatever_context("invalid filesystem mapping")?
-        .unwrap_or_default();
-    if mappings.len() > 1
-        || mappings.iter().any(|m| {
-            m.mount_path != "/public"
-                || m.volume_name != "public"
-                || m.from.is_some()
-                || m.host_path.as_deref().is_some_and(|p| p != "/")
-        })
-        || container.volumes().keys().any(|name| {
-            !matches!(name.as_str(), "pishoo-signature" | "metadata")
-                && (name != "public" || mappings.is_empty())
-        })
-    {
-        whatever!("only the public mapping, document metadata and signature volume are supported");
-    }
-    let mut count = 0;
-    for (name, volume) in container.volumes() {
-        let before = count;
-        let files = volume_files(&volume, &mut count)?;
-        // A metadata volume contains files plus their inferred parent directories.
-        // Require the bounded walk to match both counts, rejecting extra empty directories.
-        let document_directories = files
-            .keys()
-            .flat_map(|path| {
-                path.match_indices('/')
-                    .skip(1)
-                    .map(|(index, _)| &path[..index])
-            })
-            .collect::<std::collections::BTreeSet<_>>();
-        if name == "metadata"
-            && (files.is_empty()
-                || count - before != files.len() + document_directories.len()
-                || files.keys().any(|path| {
-                    !(matches!(path.as_str(), "/README.md" | "/CHANGELOG.md")
-                        || path.starts_with("/docs/") && path.ends_with(".md"))
-                }))
-        {
-            whatever!(
-                "metadata volume requires exact file/directory counts and supported Markdown documents"
-            );
-        }
-        if name == "pishoo-signature"
-            && (count - before != 1
-                || files.len() != 1
-                || files
-                    .get("/signature.json")
-                    .is_none_or(|size| *size > 64 * 1024))
-        {
-            whatever!("signature volume must contain one bounded signature.json");
-        }
-    }
-    container
-        .validate()
-        .whatever_context("invalid package content digest or mapping")?;
-    if mappings.is_empty() && container.get_atom("backend").is_none() {
-        whatever!("package has no runtime content");
-    }
-    if !mappings.is_empty()
-        && container
-            .get_volume("public")
-            .and_then(|v| v.read_file("/index.html"))
-            .is_none()
-    {
-        whatever!("frontend requires public/index.html");
-    }
-    Ok(container)
-}
-
-fn volume_files(
-    volume: &webc::Volume,
-    count: &mut usize,
-) -> Result<BTreeMap<String, usize>, Whatever> {
-    let mut files = BTreeMap::new();
-    let mut pending = vec![("/".to_owned(), 0)];
-    while let Some((path, depth)) = pending.pop() {
-        if depth > 32 {
-            whatever!("WEBC directory depth exceeds 32");
-        }
-        let mut names = HashSet::new();
-        for (name, _, metadata) in volume
-            .read_dir(path.as_str())
-            .whatever_context("unreadable WEBC directory")?
-        {
-            *count += 1;
-            if *count > 4096 || !names.insert(name.to_string()) {
-                whatever!("too many or duplicate WEBC entries");
-            }
-            let name = name.to_string();
-            if name.is_empty()
-                || name == "."
-                || name == ".."
-                || name.contains(['/', '?', '#', '%', '\\'])
-                || name.chars().any(|c| c.is_control() || c.is_whitespace())
-            {
-                whatever!("invalid WEBC file path");
-            }
-            let child = format!("{}/{}", path.trim_end_matches('/'), name);
-            if child.len() > 1024 {
-                whatever!("WEBC path exceeds 1024 bytes");
-            }
-            match metadata {
-                webc::Metadata::Dir { .. } => pending.push((child, depth + 1)),
-                webc::Metadata::File { length, .. } => {
-                    if length > 16 * 1024 * 1024 {
-                        whatever!("WEBC file exceeds 16 MiB");
-                    }
-                    let (data, hash) = volume
-                        .read_file(child.as_str())
-                        .whatever_context("unreadable WEBC file")?;
-                    if data.len() != length || hash != Some(Sha256::digest(&data).into()) {
-                        whatever!("WEBC file checksum mismatch");
-                    }
-                    files.insert(child, length);
-                }
-                _ => whatever!("unsupported WEBC file type"),
-            }
-        }
-    }
-    Ok(files)
-}
-
-pub(crate) fn signature_input(bytes: &[u8]) -> Result<Vec<u8>, Whatever> {
-    let digest = payload_digest(bytes)?;
-    let files = crate::archive::waz_read(bytes)
-        .map_err(|error| Whatever::without_source(error.to_string()))?;
-    let mut input = if files.contains_key("manifest.toml") {
-        b"pishoo-waz-signature-v2\0"
-    } else {
-        b"pishoo-waz-signature-v1\0"
-    }
-    .to_vec();
+pub(crate) fn signature_input(digest: &str) -> Result<Vec<u8>, std::num::ParseIntError> {
+    let mut input = b"pishoo-waz-signature-v2\0".to_vec();
     for offset in (0..digest.len()).step_by(2) {
-        input.push(u8::from_str_radix(&digest[offset..offset + 2], 16).unwrap());
+        input.push(u8::from_str_radix(&digest[offset..offset + 2], 16)?);
     }
     Ok(input)
 }

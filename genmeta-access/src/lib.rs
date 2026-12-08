@@ -1,11 +1,9 @@
 use std::{io::IsTerminal, time::Duration};
 
-use dhttp_home::{DhttpHome, LoadDhttpHomeError, identity::settings::LoadDhttpSettingsError};
 use dhttp_identity::name::DhttpName as Name;
+use genmeta_identity::home::{DhttpHome, LoadDhttpHomeError, settings::LoadDhttpSettingsError};
 use http_body_util::BodyExt;
 use snafu::{IntoError, OptionExt, ResultExt, Snafu};
-use tokio::io::AsyncWriteExt;
-use tracing_subscriber::prelude::*;
 
 mod api;
 mod cli;
@@ -27,7 +25,7 @@ pub enum Error {
     #[snafu(display("failed to resolve local credentials for identity `{name}`"))]
     LoadProfile {
         name: Name<'static>,
-        source: dhttp_home::identity::ssl::ResolveIdentityProfileError,
+        source: genmeta_identity::home::ssl::ResolveIdentityProfileError,
     },
     #[snafu(display("failed to initialize authenticated DHTTP client"))]
     Endpoint { source: dhttp::Error },
@@ -51,27 +49,21 @@ pub enum Error {
     },
 }
 
-fn init_tracing(verb: bool) -> tracing_appender::non_blocking::WorkerGuard {
-    let (stderr, guard) = tracing_appender::non_blocking(std::io::stderr());
-    let filter = if verb {
-        tracing_subscriber::filter::LevelFilter::DEBUG
-    } else {
-        tracing_subscriber::filter::LevelFilter::OFF
-    };
-    tracing_subscriber::registry()
-        .with(
-            tracing_subscriber::fmt::layer()
-                .with_ansi(std::io::stderr().is_terminal())
-                .with_timer(tracing_subscriber::fmt::time::LocalTime::rfc_3339())
-                .with_writer(stderr),
-        )
-        .with(filter)
+fn init_tracing(verb: bool) {
+    tracing_subscriber::fmt()
+        .with_ansi(std::io::stderr().is_terminal())
+        .with_timer(tracing_subscriber::fmt::time::LocalTime::rfc_3339())
+        .with_writer(std::io::stderr)
+        .with_max_level(if verb {
+            tracing_subscriber::filter::LevelFilter::DEBUG
+        } else {
+            tracing_subscriber::filter::LevelFilter::OFF
+        })
         .init();
-    guard
 }
 
 pub async fn run(options: Options) -> Result<(), Error> {
-    let _guard = init_tracing(options.verb);
+    init_tracing(options.verb);
     let home = DhttpHome::load(options.home_scope()).context(error::LoadHomeSnafu)?;
     let output = run_for_home(&home, options).await?;
     if !output.is_empty() {
@@ -94,8 +86,10 @@ pub async fn run_for_home(home: &DhttpHome, options: Options) -> Result<String, 
             name: identity.clone(),
         })?;
     init_local_network().await.context(error::EndpointSnafu)?;
-    let endpoint = dhttp::Endpoint::load_from_with_ocsp(profile.path())
+    let endpoint = genmeta_identity::endpoint::load_with_ocsp(profile.path())
         .await
+        .map_err(std::io::Error::other)
+        .map_err(dhttp::Error::from)
         .context(error::EndpointSnafu)?;
     let server = identity
         .as_full()
@@ -105,7 +99,7 @@ pub async fn run_for_home(home: &DhttpHome, options: Options) -> Result<String, 
 }
 
 async fn init_local_network() -> dhttp::Result<()> {
-    init_network(&[ddns::DnsScheme::Mdns], &["*".into()]).await
+    genmeta_identity::network::init(&[genmeta_identity::network::DnsScheme::Mdns]).await
 }
 
 async fn resolve_identity(
@@ -141,31 +135,11 @@ impl api::Transport for DhttpTransport {
         request: http::Request<Vec<u8>>,
     ) -> Result<http::Response<Vec<u8>>, Error> {
         tokio::time::timeout(Duration::from_secs(self.timeout), async {
-            let (parts, body) = request.into_parts();
-            let response = if body.is_empty() {
-                self.endpoint
-                    .from_request(http::Request::from_parts(parts, dhttp::Empty::new()))
-                    .await
-                    .context(error::RequestSnafu)?
-            } else {
-                let (mut writer, receive) = self
-                    .endpoint
-                    .from_request(http::Request::from_parts(
-                        parts,
-                        dhttp::WndBuf::new(64 * 1024),
-                    ))
-                    .await
-                    .context(error::RequestSnafu)?;
-                let upload = async {
-                    writer.write_all(&body).await.map_err(dhttp::Error::from)?;
-                    writer.shutdown().await.map_err(dhttp::Error::from)
-                };
-                // These JSON requests are small. Finish uploading before dropping
-                // the writer; response headers alone do not mean upload has ended.
-                let ((), response) =
-                    tokio::try_join!(upload, receive).context(error::RequestSnafu)?;
-                response
-            };
+            let response = self
+                .endpoint
+                .send(request.map(|body| http_body_util::Full::new(bytes::Bytes::from(body))))
+                .await
+                .context(error::RequestSnafu)?;
             let (parts, mut body) = response.into_parts();
             let mut bytes = Vec::new();
             while let Some(frame) = body.frame().await {
@@ -184,38 +158,4 @@ impl api::Transport for DhttpTransport {
             seconds: self.timeout,
         })?
     }
-}
-
-async fn init_network(schemes: &[ddns::DnsScheme], binds: &[String]) -> dhttp::Result<()> {
-    if binds.iter().any(|bind| bind != "*") {
-        return Err(dhttp::Error::InvalidRequest {
-            message: "the process-wide DHTTP network currently requires --interface '*'".into(),
-        });
-    }
-    let mdns = ddns::install_resolvers(schemes)?;
-    let network = dhttp::DhttpNetwork::init().await?;
-    if let Some(mdns) = mdns {
-        static MAINTENANCE: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
-        MAINTENANCE
-            .get_or_try_init(|| async {
-                mdns.maintain(std::time::Duration::from_secs(1), move || {
-                    Ok(network
-                        .active_bindings()
-                        .map_err(std::io::Error::other)?
-                        .into_iter()
-                        .filter(|binding| {
-                            dhttp::resolve::EndpointAddr::direct(binding.address).scope()
-                                == Some(dhttp::Scope::Internal)
-                        })
-                        .map(|binding| {
-                            ddns::mdns::MdnsBinding::new(binding.device, binding.address.ip())
-                        })
-                        .collect())
-                })
-                .await?;
-                Ok::<(), std::io::Error>(())
-            })
-            .await?;
-    }
-    Ok(())
 }

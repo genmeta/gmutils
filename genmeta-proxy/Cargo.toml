@@ -11,8 +11,8 @@ keywords = ["genmeta", "dhttp", "proxy", "http3", "cli"]
 categories = ["command-line-utilities", "network-programming"]
 
 [dependencies]
+genmeta-identity.workspace = true
 ddns.workspace = true
-dhttp-home = { workspace = true, features = ["manage"] }
 dhttp-identity.workspace = true
 clap = { workspace = true }
 dhttp = { workspace = true }
@@ -21,23 +21,21 @@ snafu = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
-tracing-appender = { workspace = true }
 hyper = { workspace = true }
 hyper-util = { workspace = true }
 http-body-util = { workspace = true }
 socket2 = { workspace = true }
 bytes = { workspace = true }
 qtls.workspace = true
-reqwest.workspace = true
-x509-parser.workspace = true
-der = "0.7"
-sha1 = "0.10"
-x509-cert = "0.2"
-x509-ocsp = "0.2"
-tempfile = "3"
 
 [target.'cfg(unix)'.dependencies]
 daemonize = { workspace = true }
 
 [features]
 default = []
+
+[dev-dependencies]
+der = "0.7"
+x509-ocsp = "0.2"
+tempfile = "3"
+x509-cert = "0.2"

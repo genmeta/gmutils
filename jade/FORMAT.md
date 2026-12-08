@@ -162,21 +162,10 @@ data descriptors, self-extracting prefixes, archive comments, and trailing bytes
 Local headers agree with the central directory. All archive bytes belong to
 indexed structures. CRC checks accompany the publisher signature checks.
 
-## Historical WAZ v1
+## Jade release input
 
-Readers continue accepting `format: "waz/1"` in `manifest.json`, a separate
-`signature.json`, `backend.wasm`, `public/` resources, and optional root `README.md`
-and `CHANGELOG.md`. V1 files retain the original payload and signature domain
-strings ending in `v1`, the JSON signature envelope's `signature` value key, and
-their original signed bytes.
-
-Each archive has exactly one release manifest. V1 and v2 runtime/document layouts
-are validated against the selected format. Old published archives and their
-receipts continue identifying their original content.
-
-Jade and the store may project validated releases into their existing internal
-resource representation. The host installs the runtime files from the verified
-release. Internal resource projections retain their existing API responsibilities.
+Jade builds, verifies and publishes WAZ v2 ZIP releases. Rebuild WAZ v1 and
+earlier WEBC artifacts from source before using them with Jade.
 
 ## Installed manual access
 

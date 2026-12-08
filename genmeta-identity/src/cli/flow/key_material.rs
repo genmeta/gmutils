@@ -1,7 +1,6 @@
 use std::{io::ErrorKind, path::PathBuf};
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use dhttp_home::DhttpHome;
 use dhttp_identity::name::DhttpName;
 use p384::pkcs8::{DecodePrivateKey, EncodePrivateKey, EncodePublicKey, LineEnding};
 use serde::{Deserialize, Serialize};
@@ -12,7 +11,10 @@ use x509_cert::{
     der::EncodePem,
 };
 
-use crate::cli::{EncodeCsrSnafu, Error, GenerateCsrSnafu, GenerateKeySnafu};
+use crate::{
+    cli::{EncodeCsrSnafu, Error, GenerateCsrSnafu, GenerateKeySnafu},
+    home::DhttpHome,
+};
 
 pub(crate) trait KeyMaterialGenerator {
     fn generate_key(&self) -> Result<String, Error>;

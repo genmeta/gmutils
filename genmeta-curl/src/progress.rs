@@ -27,14 +27,10 @@ impl ProgressMode {
     }
 }
 
-pub(crate) struct ConsoleGuard {
-    _appender_guard: tracing_appender::non_blocking::WorkerGuard,
-}
-
-pub(crate) fn init_console(options: &Options) -> ConsoleGuard {
+pub(crate) fn init_console(options: &Options) {
     let indicatif_layer = IndicatifLayer::new()
         .with_span_field_formatter(hide_indicatif_span_fields(DefaultFields::new()));
-    let (stderr, guard) = tracing_appender::non_blocking(indicatif_layer.get_stderr_writer());
+    let stderr = indicatif_layer.get_stderr_writer();
     let filter = if options.verb {
         tracing_subscriber::filter::LevelFilter::DEBUG
     } else {
@@ -50,9 +46,6 @@ pub(crate) fn init_console(options: &Options) -> ConsoleGuard {
         )
         .with(indicatif_layer.with_filter(IndicatifFilter::new(false)))
         .init();
-    ConsoleGuard {
-        _appender_guard: guard,
-    }
 }
 
 pub(crate) struct TransferProgress {

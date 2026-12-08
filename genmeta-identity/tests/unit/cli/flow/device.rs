@@ -1,8 +1,7 @@
-use dhttp_home::HomeScope;
-
 #[cfg(target_os = "linux")]
 use super::linux_os_release_name;
 use super::{format_generated_device_name, normalize_explicit_device_name, select_host_label};
+use crate::home::HomeScope;
 
 #[test]
 fn explicit_device_name_is_only_trimmed() {

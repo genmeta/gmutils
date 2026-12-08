@@ -3,13 +3,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use dhttp_home::{DhttpHome, HomeScope};
 use dhttp_identity::name::DhttpName;
 
 use super::{
     build_entry, disable_identity, enable_identity, ensure_with, is_identity_enabled,
     scheduled_executable, updated_crontab,
 };
+use crate::home::{DhttpHome, HomeScope};
 
 fn unique_test_dir() -> PathBuf {
     tempfile::Builder::new()

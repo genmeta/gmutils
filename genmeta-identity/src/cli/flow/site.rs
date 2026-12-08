@@ -1,11 +1,9 @@
 use std::path::{Path, PathBuf};
 
-use dhttp_home::{
-    DhttpHome,
-    identity::{IdentityProfile, ssl::ResolveIdentityProfileError},
-};
 use snafu::{ResultExt, Snafu};
 use tokio::fs;
+
+use crate::home::{DhttpHome, IdentityProfile, ssl::ResolveIdentityProfileError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ServerConfigState {

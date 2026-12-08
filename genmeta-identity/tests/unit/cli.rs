@@ -4,7 +4,6 @@ use std::{
 };
 
 use clap::{CommandFactory, Parser};
-use dhttp_home::{DhttpHome, HomeScope};
 use dhttp_identity::{
     certificate::CertificateChainKey,
     identity::Identity,
@@ -13,7 +12,10 @@ use dhttp_identity::{
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 
 use super::{Apply, Cli, Default, Error, Info, Options, cert_server_base_url};
-use crate::DHTTP_CA_SERVICE;
+use crate::{
+    DHTTP_CA_SERVICE,
+    home::{DhttpHome, HomeScope},
+};
 
 fn unique_test_home_path(test_name: &str) -> PathBuf {
     let nonce = SystemTime::now()
@@ -304,8 +306,8 @@ fn cli_accepts_global_before_and_after_subcommand() {
     let before = Cli::try_parse_from(["genmeta", "--global", "list"]).unwrap();
     let after = Cli::try_parse_from(["genmeta", "list", "--global"]).unwrap();
 
-    assert_eq!(before.home_scope(), dhttp_home::HomeScope::Global);
-    assert_eq!(after.home_scope(), dhttp_home::HomeScope::Global);
+    assert_eq!(before.home_scope(), crate::home::HomeScope::Global);
+    assert_eq!(after.home_scope(), crate::home::HomeScope::Global);
 }
 
 #[test]

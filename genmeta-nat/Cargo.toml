@@ -11,9 +11,9 @@ keywords = ["genmeta", "dhttp", "nat", "stun", "cli"]
 categories = ["command-line-utilities", "network-programming"]
 
 [dependencies]
+genmeta-identity.workspace = true
 qprotocol.workspace = true
 ddns.workspace = true
-dhttp-home = { workspace = true, features = ["manage"] }
 dhttp-identity.workspace = true
 clap = { workspace = true }
 futures = { workspace = true }
@@ -22,4 +22,3 @@ snafu = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
-tracing-appender = { workspace = true }

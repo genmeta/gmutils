@@ -1,6 +1,5 @@
 use std::path::{Path, PathBuf};
 
-use dhttp::RequestWriter;
 use http::{HeaderName, HeaderValue, Method, Request, Uri, header::USER_AGENT};
 use snafu::ResultExt;
 use tokio::{
@@ -136,7 +135,7 @@ impl RequestPlan {
 
 pub(crate) async fn send_request_body<W: LineWriter>(
     plan: &RequestPlan,
-    request_stream: &mut RequestWriter,
+    request_stream: &mut (impl AsyncWrite + Unpin),
     verbose: &CurlVerbose<W>,
     progress_mode: ProgressMode,
 ) -> Result<u64, Error> {

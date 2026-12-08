@@ -5,13 +5,14 @@ use std::{
 };
 
 use clap::Parser;
-use ddns::DnsScheme;
-use dhttp_home as home;
-use dhttp_home::{DhttpHome, identity::IdentityProfile};
 use dhttp_identity::name::DhttpName as Name;
 use futures::StreamExt;
+use genmeta_identity::{
+    home,
+    home::{DhttpHome, IdentityProfile},
+    network::DnsScheme,
+};
 use snafu::{IntoError, ResultExt, Snafu};
-use tracing_subscriber::prelude::*;
 
 #[derive(Parser, Debug, Clone)]
 #[command(name = "nslookup", version, about)]
@@ -85,7 +86,8 @@ pub fn display_identity(name: &str) -> std::borrow::Cow<'_, str> {
 }
 
 fn parse_query_name(input: &str) -> Result<String, String> {
-    dhttp_home::normalize_dns_name(input).ok_or_else(|| format!("invalid DNS name: {input}"))
+    genmeta_identity::home::normalize_dns_name(input)
+        .ok_or_else(|| format!("invalid DNS name: {input}"))
 }
 
 impl Options {
@@ -106,11 +108,11 @@ pub enum Error {
     #[snafu(display("failed to load explicit identity `{name}`"))]
     LoadExplicitIdentity {
         name: Name<'static>,
-        source: dhttp_home::identity::ssl::ResolveIdentityProfileError,
+        source: genmeta_identity::home::ssl::ResolveIdentityProfileError,
     },
     #[snafu(display("failed to load identity certificate and key"))]
     LoadIdentitySsl {
-        source: dhttp_home::identity::ssl::LoadIdentityError,
+        source: genmeta_identity::home::ssl::LoadIdentityError,
     },
     #[snafu(display("failed to build dhttp endpoint"))]
     BuildEndpoint { source: dhttp::Error },
@@ -122,23 +124,17 @@ pub enum Error {
 }
 
 /// Initialize tracing subscriber with stderr output.
-fn init_tracing(verb: bool) -> tracing_appender::non_blocking::WorkerGuard {
-    let (stderr, guard) = tracing_appender::non_blocking(std::io::stderr());
-    tracing_subscriber::registry()
-        .with(
-            tracing_subscriber::fmt::layer()
-                .with_timer(tracing_subscriber::fmt::time::LocalTime::rfc_3339())
-                .with_ansi(std::io::stderr().is_terminal())
-                .with_writer(stderr),
-        )
-        .with(if verb {
+fn init_tracing(verb: bool) {
+    tracing_subscriber::fmt()
+        .with_ansi(std::io::stderr().is_terminal())
+        .with_timer(tracing_subscriber::fmt::time::LocalTime::rfc_3339())
+        .with_writer(std::io::stderr)
+        .with_max_level(if verb {
             tracing_subscriber::filter::LevelFilter::DEBUG
         } else {
             tracing_subscriber::filter::LevelFilter::OFF
         })
-        // .with(console_subscriber::spawn())
         .init();
-    guard
 }
 
 async fn load_identity_profile(options: &Options) -> Result<Option<IdentityProfile>, Error> {
@@ -183,18 +179,20 @@ async fn load_identity_profile(options: &Options) -> Result<Option<IdentityProfi
 }
 
 pub async fn run(options: Options) -> Result<(), Error> {
-    let _guard = init_tracing(options.verb);
+    init_tracing(options.verb);
     let identity_profile = load_identity_profile(&options).await?;
     // Validate a selected identity even though DNS lookup itself doesn't require credentials.
     if let Some(profile) = &identity_profile {
-        dhttp::Endpoint::load_from_with_ocsp(profile.path())
+        genmeta_identity::endpoint::load_with_ocsp(profile.path())
             .await
+            .map_err(std::io::Error::other)
+            .map_err(dhttp::Error::from)
             .context(error::BuildEndpointSnafu)?;
     }
-    init_network(&options.schemes, &options.binds)
+    genmeta_identity::network::init_with_interfaces(&options.schemes, &options.binds)
         .await
         .context(error::BuildEndpointSnafu)?;
-    let resolver = dhttp::resolve::Resolver::get();
+    let resolver = qdns::NameService::get();
 
     let mut lookup =
         resolver
@@ -235,40 +233,6 @@ pub async fn run(options: Options) -> Result<(), Error> {
         }
     }
 
-    Ok(())
-}
-
-async fn init_network(schemes: &[ddns::DnsScheme], binds: &[String]) -> dhttp::Result<()> {
-    if binds.iter().any(|bind| bind != "*") {
-        return Err(dhttp::Error::InvalidRequest {
-            message: "the process-wide DHTTP network currently requires --interface '*'".into(),
-        });
-    }
-    let mdns = ddns::install_resolvers(schemes)?;
-    let network = dhttp::DhttpNetwork::init().await?;
-    if let Some(mdns) = mdns {
-        static MAINTENANCE: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
-        MAINTENANCE
-            .get_or_try_init(|| async {
-                mdns.maintain(std::time::Duration::from_secs(1), move || {
-                    Ok(network
-                        .active_bindings()
-                        .map_err(std::io::Error::other)?
-                        .into_iter()
-                        .filter(|binding| {
-                            dhttp::resolve::EndpointAddr::direct(binding.address).scope()
-                                == Some(dhttp::Scope::Internal)
-                        })
-                        .map(|binding| {
-                            ddns::mdns::MdnsBinding::new(binding.device, binding.address.ip())
-                        })
-                        .collect())
-                })
-                .await?;
-                Ok::<(), std::io::Error>(())
-            })
-            .await?;
-    }
     Ok(())
 }
 

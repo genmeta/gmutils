@@ -1,4 +1,7 @@
-use der::asn1::{BitString, GeneralizedTime, OctetString};
+use der::{
+    Decode, Encode,
+    asn1::{BitString, GeneralizedTime, OctetString},
+};
 use x509_ocsp::{
     BasicOcspResponse, CertId, CertStatus, OcspResponse, ResponseData, SingleResponse,
 };
@@ -50,25 +53,25 @@ fn staple(deadlines: &[Option<u64>]) -> Vec<u8> {
 #[test]
 fn renewal_uses_remaining_lifetime_and_earliest_deadline() {
     let response = staple(&[Some(10_000), Some(2_000)]);
-    assert_eq!(refresh_delay(&response, 1_000), Duration::from_secs(500));
-    assert_eq!(refresh_delay(&response, 1_998), Duration::from_secs(1));
-    assert_eq!(refresh_delay(&response, 2_001), Duration::from_secs(1));
+    assert_eq!(scheduled_delay(&response, 1_000), Duration::from_secs(500));
+    assert_eq!(scheduled_delay(&response, 1_998), Duration::from_secs(1));
+    assert_eq!(scheduled_delay(&response, 2_001), Duration::from_secs(1));
 }
 
 #[test]
 fn long_lived_and_undated_staples_are_renewed_daily() {
     assert_eq!(
-        refresh_delay(&staple(&[Some(1_000_000)]), 0),
+        scheduled_delay(&staple(&[Some(1_000_000)]), 0),
         MAX_REFRESH_DELAY
     );
-    assert_eq!(refresh_delay(&staple(&[None]), 0), MAX_REFRESH_DELAY);
+    assert_eq!(scheduled_delay(&staple(&[None]), 0), MAX_REFRESH_DELAY);
 }
 
 #[test]
 fn malformed_staples_are_checked_again_soon() {
-    assert_eq!(refresh_delay(b"invalid OCSP", 0), RETRY_DELAY);
+    assert_eq!(scheduled_delay(b"invalid OCSP", 0), RETRY_DELAY);
     assert_eq!(
-        refresh_delay(&OcspResponse::try_later().to_der().unwrap(), 0),
+        scheduled_delay(&OcspResponse::try_later().to_der().unwrap(), 0),
         RETRY_DELAY,
     );
 }
@@ -95,10 +98,10 @@ async fn live_ocsp_renewal_updates_cache_and_endpoint() -> Result<(), dhttp::Box
     // replacement must pass production signature, issuer, status and time checks.
     let expired = staple(&[Some(0)]);
     tokio::fs::write(profile.ocsp_path(), &expired).await?;
-    let endpoint = dhttp::Endpoint::load_from(profile.path()).await?;
-    let original = endpoint.local_authority()?;
+    let endpoint = genmeta_identity::endpoint::load(profile.path()).await?;
+    let original = endpoint.local_authority()?.unwrap();
     assert_eq!(endpoint_refresh_delay(&endpoint), Duration::from_secs(1));
-    dhttp::DhttpNetwork::init().await?;
+    dhttp::init().await?;
 
     let (updates, mut current) = watch::channel(Some(endpoint));
     let maintenance = maintain(Some(profile.clone()), updates);
@@ -108,7 +111,12 @@ async fn live_ocsp_renewal_updates_cache_and_endpoint() -> Result<(), dhttp::Box
         () = &mut maintenance => panic!("OCSP maintenance stopped unexpectedly"),
     }
 
-    let replacement = current.borrow().as_ref().unwrap().local_authority()?;
+    let replacement = current
+        .borrow()
+        .as_ref()
+        .unwrap()
+        .local_authority()?
+        .unwrap();
     let cached = profile.load_ocsp().await?;
     qtls::validate_ocsp(&cached, replacement.certificates(), qtls::UnixTime::now())?;
     assert_eq!(replacement.ocsp(), cached);
@@ -131,7 +139,11 @@ async fn live_ocsp_renewal_updates_cache_and_endpoint() -> Result<(), dhttp::Box
     println!(
         "live OCSP: verified {} bytes; cache and endpoint updated; next refresh in {} seconds; source cache unchanged",
         cached.len(),
-        refresh_delay(&cached, qtls::UnixTime::now().as_secs()).as_secs(),
+        scheduled_delay(&cached, qtls::UnixTime::now().as_secs()).as_secs(),
     );
     Ok(())
+}
+
+fn scheduled_delay(staple: &[u8], now: u64) -> Duration {
+    dhttp::ocsp::next_refresh_delay(staple, now, MAX_REFRESH_DELAY, RETRY_DELAY)
 }

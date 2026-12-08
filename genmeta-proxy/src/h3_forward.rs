@@ -1,8 +1,6 @@
 use http::uri::{self, Uri};
-use http_body_util::BodyExt;
 use hyper::{Request, Response, body::Incoming, header};
 use snafu::ResultExt;
-use tokio::io::AsyncWriteExt;
 
 use crate::Error;
 
@@ -47,41 +45,17 @@ pub async fn forward_h3(
     client: &Option<dhttp::Endpoint>,
 ) -> Result<Response<ForwardBody>, Error> {
     let req = rewrite_request_for_h3(req);
-    let (mut parts, mut body) = req.into_parts();
-    parts.version = http::Version::HTTP_3;
-    let request = Request::from_parts(parts, dhttp::WndBuf::new(64 * 1024));
-    let request = match client {
-        Some(endpoint) => endpoint.from_request(request),
-        None => dhttp::Anonymous.from_request(request),
-    };
-    let (mut writer, response) = request
+    let mut request = req;
+    *request.version_mut() = http::Version::HTTP_3;
+    let endpoint = client.clone().unwrap_or_else(dhttp::Endpoint::anonymous);
+    let (upload, response) = endpoint
+        .exchange(request)
         .await
         .whatever_context::<_, Error>("failed to open DHTTP request")?;
     let mut upload = tokio::spawn(async move {
-        while let Some(frame) = body.frame().await {
-            let frame = frame.whatever_context::<_, Error>("failed to read proxy request body")?;
-            match frame.into_data() {
-                Ok(data) => writer
-                    .write_all(&data)
-                    .await
-                    .whatever_context::<_, Error>("failed to upload proxy request body")?,
-                Err(frame) => {
-                    if let Ok(trailers) = frame.into_trailers() {
-                        for (name, value) in &trailers {
-                            writer
-                                .append_trailer(name.clone(), value.clone())
-                                .whatever_context::<_, Error>(
-                                    "failed to set proxy request trailer",
-                                )?;
-                        }
-                    }
-                }
-            }
-        }
-        writer
-            .shutdown()
+        upload
             .await
-            .whatever_context::<_, Error>("failed to finish proxy request body")
+            .whatever_context::<_, Error>("failed to upload DHTTP request body")
     });
     let mut response = std::pin::pin!(response);
     let (response_result, upload_pending) = tokio::select! {

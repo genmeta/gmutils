@@ -5,7 +5,6 @@ use reqwest::header;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use snafu::{FromString, ResultExt, Snafu, Whatever};
-use tokio::io::AsyncWriteExt;
 
 #[derive(Debug, Snafu)]
 pub enum Error {
@@ -22,7 +21,9 @@ pub enum Error {
     #[snafu(display("failed to load DHTTP identity endpoint"))]
     DhttpEndpoint { source: dhttp::Error },
     #[snafu(display("failed to load DHTTP identity endpoint from selected profile"))]
-    DhttpEndpointFromProfile { source: dhttp::Error },
+    DhttpEndpointFromProfile {
+        source: crate::endpoint::LoadEndpointError,
+    },
     #[snafu(display("failed to send DHTTP identity request"))]
     DhttpRequest { source: dhttp::Error },
     #[snafu(display("failed to read DHTTP identity response body"))]
@@ -598,11 +599,12 @@ pub struct CertServer {
 
 impl CertServer {
     async fn identity_endpoint(identity_domain: &str) -> Result<dhttp::Endpoint, Error> {
-        let home = dhttp_home::DhttpHome::load(dhttp_home::HomeScope::User).map_err(|source| {
-            Error::DhttpEndpoint {
-                source: std::io::Error::other(source).into(),
-            }
-        })?;
+        let home =
+            crate::home::DhttpHome::load(crate::home::HomeScope::User).map_err(|source| {
+                Error::DhttpEndpoint {
+                    source: std::io::Error::other(source).into(),
+                }
+            })?;
         let name = identity_domain
             .parse::<dhttp_identity::name::DhttpName>()
             .map_err(
@@ -620,15 +622,15 @@ impl CertServer {
     }
 
     async fn identity_endpoint_from_profile(profile_dir: &Path) -> Result<dhttp::Endpoint, Error> {
-        let endpoint = dhttp::Endpoint::load_from_with_ocsp(profile_dir)
-            .await
-            .context(DhttpEndpointFromProfileSnafu)?;
-        init_network(
-            &[ddns::DnsScheme::System, ddns::DnsScheme::H3],
-            &["*".to_owned()],
-        )
+        crate::network::init(&[
+            crate::network::DnsScheme::System,
+            crate::network::DnsScheme::H3,
+        ])
         .await
         .context(DhttpEndpointSnafu)?;
+        let endpoint = crate::endpoint::load_with_ocsp(profile_dir)
+            .await
+            .context(DhttpEndpointFromProfileSnafu)?;
         Ok(endpoint)
     }
 
@@ -637,7 +639,7 @@ impl CertServer {
         let base_url =
             reqwest::Url::parse(&base_url).whatever_context("failed to parse cert server URL")?;
 
-        let root_cert = reqwest::Certificate::from_der(dhttp::trust::DHTTP_ROOT_CA_DER)
+        let root_cert = reqwest::Certificate::from_der(crate::DHTTP_ROOT_CA_DER)
             .whatever_context("failed to parse DHTTP root certificate")?;
         let http_client = reqwest::Client::builder()
             .tls_certs_merge([root_cert])
@@ -684,22 +686,13 @@ impl CertServer {
             request = request.header("idempotency-key", idempotency_header(idempotency_key)?);
         }
         let request = request
-            .body(dhttp::WndBuf::new(64 * 1024))
+            .body(http_body_util::Full::new(bytes::Bytes::from(
+                body.to_string(),
+            )))
             .map_err(|source| Error::DhttpRequest {
                 source: std::io::Error::other(source).into(),
             })?;
-        let (mut writer, response) = endpoint
-            .from_request(request)
-            .await
-            .context(DhttpRequestSnafu)?;
-        let upload = async {
-            writer
-                .write_all(body.to_string().as_bytes())
-                .await
-                .map_err(dhttp::Error::from)?;
-            writer.shutdown().await.map_err(dhttp::Error::from)
-        };
-        let (_, response) = tokio::try_join!(upload, response).context(DhttpRequestSnafu)?;
+        let response = endpoint.send(request).await.context(DhttpRequestSnafu)?;
         parse_dhttp_response(response).await
     }
 
@@ -734,22 +727,13 @@ impl CertServer {
             request = request.header("idempotency-key", idempotency_header(idempotency_key)?);
         }
         let request = request
-            .body(dhttp::WndBuf::new(64 * 1024))
+            .body(http_body_util::Full::new(bytes::Bytes::from(
+                body.to_string(),
+            )))
             .map_err(|source| Error::DhttpRequest {
                 source: std::io::Error::other(source).into(),
             })?;
-        let (mut writer, response) = endpoint
-            .from_request(request)
-            .await
-            .context(DhttpRequestSnafu)?;
-        let upload = async {
-            writer
-                .write_all(body.to_string().as_bytes())
-                .await
-                .map_err(dhttp::Error::from)?;
-            writer.shutdown().await.map_err(dhttp::Error::from)
-        };
-        let (_, response) = tokio::try_join!(upload, response).context(DhttpRequestSnafu)?;
+        let response = endpoint.send(request).await.context(DhttpRequestSnafu)?;
         parse_dhttp_response(response).await
     }
 
@@ -763,16 +747,9 @@ impl CertServer {
         let uri = uri
             .parse::<http::Uri>()
             .map_err(|source| Error::DhttpRequest {
-                source: source.into(),
+                source: std::io::Error::other(source).into(),
             })?;
-        let request = http::Request::builder()
-            .uri(uri)
-            .body(dhttp::Empty::new())
-            .expect("valid request");
-        let response = endpoint
-            .from_request(request)
-            .await
-            .context(DhttpRequestSnafu)?;
+        let response = endpoint.get(uri).await.context(DhttpRequestSnafu)?;
         parse_dhttp_response(response).await
     }
 
@@ -1251,40 +1228,6 @@ impl Error {
                 if *status == expected_status && self.api_code() == Some(expected_code)
         )
     }
-}
-
-async fn init_network(schemes: &[ddns::DnsScheme], binds: &[String]) -> dhttp::Result<()> {
-    if binds.iter().any(|bind| bind != "*") {
-        return Err(dhttp::Error::InvalidRequest {
-            message: "the process-wide DHTTP network currently requires --interface '*'".into(),
-        });
-    }
-    let mdns = ddns::install_resolvers(schemes)?;
-    let network = dhttp::DhttpNetwork::init().await?;
-    if let Some(mdns) = mdns {
-        static MAINTENANCE: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
-        MAINTENANCE
-            .get_or_try_init(|| async {
-                mdns.maintain(std::time::Duration::from_secs(1), move || {
-                    Ok(network
-                        .active_bindings()
-                        .map_err(std::io::Error::other)?
-                        .into_iter()
-                        .filter(|binding| {
-                            dhttp::resolve::EndpointAddr::direct(binding.address).scope()
-                                == Some(dhttp::Scope::Internal)
-                        })
-                        .map(|binding| {
-                            ddns::mdns::MdnsBinding::new(binding.device, binding.address.ip())
-                        })
-                        .collect())
-                })
-                .await?;
-                Ok::<(), std::io::Error>(())
-            })
-            .await?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]

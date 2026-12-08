@@ -74,7 +74,7 @@ async fn selected_profile_load_failure_can_try_the_next_proof() {
         "genmeta-auth-missing-profile-{}",
         std::process::id()
     ));
-    let source = match dhttp::Endpoint::load_from_with_ocsp(&missing).await {
+    let source = match crate::endpoint::load_with_ocsp(&missing).await {
         Ok(_) => panic!("missing identity profile unexpectedly loaded"),
         Err(source) => source,
     };

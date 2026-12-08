@@ -94,8 +94,8 @@ pub(crate) fn read(path: &Path) -> Result<(PathBuf, Manifest)> {
         .author
         .as_deref()
         .unwrap_or("jade-validation.dhttp.net");
-    let (wapm, annotation) = manifest.metadata(&crate::identity::normalize(author)?)?;
-    crate::pack::validate_metadata(&wapm, &annotation, manifest.backend.is_some())
+    let release = manifest.release_manifest(&crate::identity::normalize(author)?);
+    crate::pack::validate_metadata(&release, manifest.backend.is_some())
         .map_err(|e| Error::new("E_CONFIG_INVALID", e).context(json!({"file":path})))?;
     Ok((root.to_path_buf(), manifest))
 }
@@ -192,32 +192,31 @@ fn discover_backend(root: &Path) -> Result<Option<PathBuf>> {
 }
 
 impl Manifest {
-    pub(crate) fn metadata(&self, author: &str) -> Result<(Value, Value)> {
+    pub(crate) fn release_manifest(&self, author: &str) -> Value {
         let package = &self.package;
-        let mut wapm = json!({"name":format!("{author}/{}",package.name),"version":package.version,
-            "description":package.description,"license":package.license});
+        let mut metadata = json!({
+            "author": author,
+            "name": package.name,
+            "version": package.version,
+            "title": package.title.as_ref().unwrap_or(&package.name),
+            "description": package.description,
+            "license": package.license,
+            "release-notes": package.release_notes.clone().unwrap_or_else(|| format!("Release {}", package.version)),
+        });
         if let Some(repository) = &package.repository {
-            wapm["repository"] = repository.clone().into();
+            metadata["repository"] = repository.clone().into();
         }
         let dependencies = self
             .dependencies
             .iter()
-            .map(|dep| {
-                json!({
-                    "name":dep.name,"version":dep.version
-                })
-            })
+            .map(|dep| json!({"name": dep.name, "version": dep.version}))
             .collect::<Vec<_>>();
-        let mut annotation = json!({"title":package.title.as_ref().unwrap_or(&package.name),
-            "changelog":package.release_notes.clone().unwrap_or_else(||format!("Release {}",package.version)),
-            "dependencies":dependencies});
+        let mut manifest =
+            json!({"format": "waz/2", "package": metadata, "dependencies": dependencies});
         if !self.docs.is_empty() {
-            annotation["docs"] = json!(self.docs);
+            manifest["docs"] = json!(self.docs);
         }
-        if self.frontend.is_some() {
-            annotation["entry"] = "/".into();
-        }
-        Ok((wapm, annotation))
+        manifest
     }
 }
 
@@ -755,12 +754,7 @@ fn openapi(routes: &Value, package: &Package) -> Result<Vec<u8>> {
 }
 
 /// Validate structure and the host's HTTP entry point without executing guest code.
-pub(crate) fn validate_component(
-    bytes: &[u8],
-    version: &str,
-    author: &str,
-    _name: &str,
-) -> Result<()> {
+pub(crate) fn validate_component(bytes: &[u8], version: &str, author: &str) -> Result<()> {
     let invalid = |message: &str| Error::new("E_ARTIFACT_INVALID", message);
     if bytes.get(..8) != Some(b"\0asm\x0d\0\x01\0") {
         return Err(invalid("Backend must be a WASM Component"));
@@ -828,7 +822,11 @@ pub(crate) fn validate_component(
         {
             return Err(invalid(&format!("Unsupported OpenAPI path: {path}")));
         }
-        if declared.iter().any(|other| api_paths_overlap(other, path)) {
+        if declared.iter().any(|other| {
+            api_paths_overlap(other, path)
+                && !more_specific(other, path)
+                && !more_specific(path, other)
+        }) {
             return Err(invalid("Overlapping OpenAPI paths"));
         }
         declared.push(path);
@@ -956,7 +954,16 @@ pub(crate) fn validate_component(
                     .version
                     .as_ref()
                     .is_some_and(|v| v.major == 0 && v.minor == 1 && v.patch == 0);
-            package.namespace == "pishoo" && (identity || execution)
+            let host = package.name == "host"
+                && package.version.as_ref().is_some_and(|v| {
+                    v.major == 1
+                        && v.minor == 0
+                        && v.patch == 0
+                        && v.pre.is_empty()
+                        && v.build.is_empty()
+                })
+                && matches!(interface_name, "identity" | "signatures" | "db" | "fs");
+            package.namespace == "pishoo" && (identity || execution || host)
         };
         if !supported {
             return Err(invalid(&format!(
@@ -1031,6 +1038,20 @@ fn valid_path_parameters(path: &str) -> bool {
             && names.insert(name)
     })
 }
+// Within one provider a narrower template may coexist with its strict
+// superset. Intersections where each side fixes a different segment remain
+// ambiguous, even if one side happens to have more literal segments overall.
+fn more_specific(narrow: &str, broad: &str) -> bool {
+    let mut strict = false;
+    for (left, right) in narrow.split('/').zip(broad.split('/')) {
+        if left.starts_with('{') && !right.starts_with('{') {
+            return false;
+        }
+        strict |= !left.starts_with('{') && right.starts_with('{');
+    }
+    strict
+}
+
 fn api_paths_overlap(left: &str, right: &str) -> bool {
     let mut right = right.split('/');
     for left in left.split('/') {

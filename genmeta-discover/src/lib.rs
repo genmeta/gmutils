@@ -6,15 +6,14 @@ use std::{
 
 use clap::Parser;
 use ddns::{
+    DHTTP_MDNS_SERVICE_DOMAIN,
     core::parser::{
         packet::{Packet, be_packet},
         record::RData,
     },
-    resolvers::DHTTP_MDNS_SERVICE_DOMAIN,
 };
 use socket2::{Domain, Socket, Type};
 use tokio::net::UdpSocket;
-use tracing_subscriber::prelude::*;
 
 #[derive(Parser, Debug, Clone)]
 #[command(name = "discover", version, about)]
@@ -44,50 +43,63 @@ fn domain_with_default_mdns_service(domain: &str) -> String {
     }
 }
 
-fn init_tracing(verb: bool) -> tracing_appender::non_blocking::WorkerGuard {
-    let (stderr, guard) = tracing_appender::non_blocking(std::io::stderr());
-    tracing_subscriber::registry()
-        .with(
-            tracing_subscriber::fmt::layer()
-                .with_ansi(std::io::stderr().is_terminal())
-                .with_timer(tracing_subscriber::fmt::time::LocalTime::rfc_3339())
-                .with_writer(stderr),
-        )
-        .with(if verb {
+fn init_tracing(verb: bool) {
+    tracing_subscriber::fmt()
+        .with_ansi(std::io::stderr().is_terminal())
+        .with_timer(tracing_subscriber::fmt::time::LocalTime::rfc_3339())
+        .with_writer(std::io::stderr)
+        .with_max_level(if verb {
             tracing_subscriber::filter::LevelFilter::DEBUG
         } else {
             tracing_subscriber::filter::LevelFilter::OFF
         })
         .init();
-    guard
 }
 
 pub async fn run(options: Options) {
-    let _guard = init_tracing(options.verb);
+    init_tracing(options.verb);
 
-    if let Err(error) = dhttp::DhttpNetwork::init().await {
-        eprintln!("Failed to initialize interfaces: {error}");
-        return;
+    let query = match Packet::query(DHTTP_MDNS_SERVICE_DOMAIN, 0).to_bytes() {
+        Ok(query) => query,
+        Err(error) => {
+            eprintln!("Failed to encode mDNS discovery query: {error}");
+            return;
+        }
+    };
+
+    let bindings = async {
+        dhttp::init().await?;
+        dhttp::active_bindings()
     }
+    .await;
+    let bindings = match bindings {
+        Ok(bindings) => bindings,
+        Err(error) => {
+            eprintln!("Failed to initialize interfaces: {error}");
+            return;
+        }
+    };
     let mut sockets = Vec::new();
-    for (bound, device) in dhttp::AddressBook::global().inner_bindings() {
+    for dhttp::NetworkBinding { address, device } in bindings {
         if !options
             .binds
             .iter()
-            .any(|p| p == "*" || p == device.name() || p == &bound.ip().to_string())
+            .any(|p| p == "*" || p == device.as_str() || p == &address.ip().to_string())
         {
             continue;
         }
-        match discovery_socket(bound.ip(), device.index().get()) {
+        let Some(udp) = qprotocol::Dock::global().find_socket(address) else {
+            continue;
+        };
+        match discovery_socket(address.ip(), udp.ifindex()) {
             Ok(socket) => sockets.push(socket),
             Err(error) => {
-                tracing::warn!(%error, device = device.name(), "failed to bind mDNS discovery")
+                tracing::warn!(%error, device = device.as_str(), "failed to bind mDNS discovery")
             }
         }
     }
     let (sender, mut receiver) = tokio::sync::mpsc::channel(64);
     let mut tasks = tokio::task::JoinSet::new();
-    let query = Packet::query(DHTTP_MDNS_SERVICE_DOMAIN.to_owned()).to_bytes();
     for (socket, target) in sockets {
         let sender = sender.clone();
         let query = query.clone();

@@ -20,7 +20,7 @@ pub(super) enum Command {
         #[arg(long)]
         yes: bool,
     },
-    /// List mounts or set LOCATION and local HTTP TARGET via /std/sys/mount
+    /// List mounts or set LOCATION and local HTTP TARGET
     Mount {
         #[arg(short, long)]
         id: Option<String>,
@@ -63,10 +63,10 @@ where
                 println!("Cancelled.");
                 return Ok(());
             }
-            let home = dhttp_home::DhttpHome::load(if global {
-                dhttp_home::HomeScope::Global
+            let home = genmeta_identity::home::DhttpHome::load(if global {
+                genmeta_identity::home::HomeScope::Global
             } else {
-                dhttp_home::HomeScope::User
+                genmeta_identity::home::HomeScope::User
             })
             .whatever_context("Cannot load DHTTP home")?;
             if global && mode.is_some() {
@@ -84,20 +84,29 @@ where
             let payload = location
                 .zip(target)
                 .map(|(location, target)| json!({"location":location,"proxy_pass":target}));
-            let method = if payload.is_some() {
-                Method::PATCH
+            let (method, path) = if payload.is_some() {
+                (Method::PUT, "/std/sys/mount")
             } else {
-                Method::GET
+                (Method::GET, "/std/sys/mount/list")
             };
             let bytes = payload
                 .map(|value| serde_json::to_vec(&value))
                 .transpose()
                 .whatever_context("Cannot encode mount")?
                 .unwrap_or_default();
-            let value = request(id, method, "/std/sys/mount".into(), bytes).await?;
+            let listing = method == Method::GET;
+            let value = request(id, method, path.into(), bytes).await?;
+            let value = if listing {
+                let Some(items) = value.get("items").filter(|items| items.is_array()) else {
+                    snafu::whatever!("Invalid Pishoo mount list: missing items array");
+                };
+                items
+            } else {
+                &value
+            };
             println!(
                 "{}",
-                serde_json::to_string_pretty(&value).whatever_context("Cannot encode response")?
+                serde_json::to_string_pretty(value).whatever_context("Cannot encode response")?
             );
             Ok(())
         }

@@ -1,22 +1,12 @@
 use super::*;
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn publish(
-    profile: &Path,
-    name: &str,
-    files: &BTreeMap<String, Vec<u8>>,
-    fresh: bool,
-) -> Result<(Value, std::fs::File)> {
-    super::publish(profile, name, files, fresh, None)
-}
-
 #[tokio::test]
 async fn hosting_credentials_require_a_matching_key_but_not_cached_ocsp() {
     let root = tempfile::tempdir().unwrap();
     let host = "dev.zero.ai.dhttp.net";
     crate::test_credentials::generate(root.path(), &[("dev.zero.ai", host, &"a".repeat(64))]);
     let profile =
-        dhttp_home::identity::IdentityProfile::try_from(root.path().join("dev.zero.ai")).unwrap();
+        genmeta_identity::home::IdentityProfile::try_from(root.path().join("dev.zero.ai")).unwrap();
     std::fs::remove_file(profile.ocsp_path()).unwrap();
     validate_host(&profile).await.unwrap();
 
@@ -51,13 +41,11 @@ fn project(root: &Path) {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
-async fn build_then_run_publishes_plain_files_without_developer_credentials() {
+async fn build_stages_plain_files_without_changing_the_release() {
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("project");
     std::fs::create_dir(&source).unwrap();
     project(&source);
-    let profile = root.path().join("profile");
-    std::fs::create_dir(&profile).unwrap();
     let manifest = source.join("jade.toml");
     std::fs::write(
         &manifest,
@@ -66,77 +54,33 @@ async fn build_then_run_publishes_plain_files_without_developer_credentials() {
             .replace("name='hello'", "name='hello'\nauthor='dev.test.sky.lee'"),
     )
     .unwrap();
+
     crate::pack::run(source.clone(), None, false).await.unwrap();
     let release = source.join("build/hello-1.0.0.waz");
     let original = std::fs::read(&release).unwrap();
-    assert!(
-        !crate::archive::waz_read(&original)
-            .unwrap()
-            .contains_key("signature.json")
-    );
-    let (name, files) = build(&source, "dev.test.sky.lee.dhttp.net").await.unwrap();
-    assert!(!files.contains_key("signature.json"));
-    assert_eq!(crate::archive::waz_read(&original).unwrap(), files);
-    publish(&profile, &name, &files, false).unwrap();
-    assert_eq!(
-        std::fs::read(profile.join("app/hello.1.0.0/index.html")).unwrap(),
-        b"first"
-    );
-    assert!(profile.join("lib/hello.preview/manifest.json").exists());
-    assert!(!profile.join("ssl").exists());
-    assert_eq!(std::fs::read(&release).unwrap(), original);
-    std::fs::write(profile.join(".volume/hello/database"), "test data").unwrap();
-    std::fs::write(source.join("public/index.html"), "second").unwrap();
     let (_, files) = build(&source, "dev.test.sky.lee.dhttp.net").await.unwrap();
-    publish(&profile, &name, &files, false).unwrap();
-    assert_eq!(
-        std::fs::read(profile.join("app/hello.1.0.0/index.html")).unwrap(),
-        b"second"
-    );
-    assert_eq!(
-        std::fs::read(profile.join(".volume/hello/database")).unwrap(),
-        b"test data"
-    );
-    publish(&profile, &name, &files, true).unwrap();
-    assert!(!profile.join(".volume/hello/database").exists());
-    let backups = std::fs::read_dir(profile.join(".volume"))
-        .unwrap()
-        .filter_map(|entry| {
-            let path = entry.unwrap().path();
-            path.file_name()
-                .unwrap()
-                .to_string_lossy()
-                .starts_with(".hello-previous-")
-                .then_some(path)
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(backups.len(), 1);
-    assert_eq!(
-        std::fs::read(backups[0].join("database")).unwrap(),
-        b"test data"
-    );
+    let package = stage_package(root.path().join("package"), &files).unwrap();
+    assert_eq!(package["name"], "hello");
+    assert_eq!(package["author"], "dev.test.sky.lee.dhttp.net");
+    assert_eq!(package["version"], "1.0.0");
+    assert_eq!(package["wasm"], Value::Null);
+    assert_eq!(package["dependencies"], json!([]));
+    let app = Path::new(package["app"].as_str().unwrap());
+    assert!(app.is_absolute());
+    assert_eq!(std::fs::read(app.join("index.html")).unwrap(), b"first");
+    assert_eq!(std::fs::read(&release).unwrap(), original);
+    assert_eq!(crate::archive::waz_read(&original).unwrap(), files);
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
-async fn failed_build_and_destination_symlinks_do_not_replace_published_files() {
+async fn stage_rejects_assets_that_escape_the_app_directory() {
     let root = tempfile::tempdir().unwrap();
-    let source = root.path().join("project");
-    std::fs::create_dir(&source).unwrap();
-    project(&source);
-    let profile = root.path().join("profile");
-    std::fs::create_dir(&profile).unwrap();
-    let (_, files) = build(&source, "test.sky.lee.dhttp.net").await.unwrap();
-    publish(&profile, "hello", &files, false).unwrap();
-    std::fs::write(source.join("jade.toml"), "invalid manifest").unwrap();
-    assert!(build(&source, "test.sky.lee.dhttp.net").await.is_err());
-    assert_eq!(
-        std::fs::read(profile.join("app/hello.1.0.0/index.html")).unwrap(),
-        b"first"
-    );
-    std::os::unix::fs::symlink(&source, profile.join("lib/escape.preview")).unwrap();
-    assert!(publish(&profile, "escape", &files, false).is_err());
-    assert!(source.join("public/index.html").exists());
+    project(root.path());
+    let (_, mut files) = build(root.path(), "test.sky.lee.dhttp.net").await.unwrap();
+    files.insert("web/../outside".into(), b"unexpected".to_vec());
+    assert!(stage_package(root.path().join("package"), &files).is_err());
+    assert!(!root.path().join("package/outside").exists());
 }
 
 #[test]
@@ -180,32 +124,10 @@ fn watcher_includes_static_dist_projects_but_excludes_compiler_dist_output() {
     assert_eq!(source_fingerprint(root.path()).unwrap(), before_output);
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-#[tokio::test]
-async fn stop_removes_app_and_api_but_preserves_data_and_later_publishers() {
-    let root = tempfile::tempdir().unwrap();
-    project(root.path());
-    let profile = root.path().join("identity");
-    std::fs::create_dir(&profile).unwrap();
-    let (_, mut files) = build(root.path(), "test.sky.lee.dhttp.net").await.unwrap();
-    files.insert("wasm/hello.wasm".into(), b"local artifact".to_vec());
-    let (_, first) = publish(&profile, "hello", &files, false).unwrap();
-    std::fs::write(profile.join(".volume/hello/database"), "keep").unwrap();
-    let (_, second) = publish(&profile, "hello", &files, false).unwrap();
-    assert!(!remove_published(&profile, "hello", &first).unwrap());
-    assert!(profile.join("lib/hello.wasm.1.0.0").exists());
-    assert!(remove_published(&profile, "hello", &second).unwrap());
-    assert!(!profile.join("lib/hello.preview").exists());
-    assert_eq!(
-        std::fs::read(profile.join(".volume/hello/database")).unwrap(),
-        b"keep"
-    );
-}
-
 #[tokio::test]
 async fn default_identity_resolves_its_child_while_configured_author_is_used_exactly() {
     let root = tempfile::tempdir().unwrap();
-    let home = dhttp_home::DhttpHome::new(root.path().to_path_buf());
+    let home = genmeta_identity::home::DhttpHome::new(root.path().to_path_buf());
     assert_eq!(
         crate::identity::default_developer_name(&home)
             .await
@@ -285,21 +207,49 @@ async fn local_dependencies_resolve_from_each_manifest_and_paths_stay_out_of_pac
 }
 
 #[test]
-fn dependency_cycles_and_conflicting_versions_are_rejected() {
+fn local_dependency_cycle_is_collected_once() {
+    let root = tempfile::tempdir().unwrap();
+    let message = root.path().join("message");
+    let group = root.path().join("group");
+    for (path, name, dep) in [(&message, "message", "group"), (&group, "group", "message")] {
+        std::fs::create_dir(path).unwrap();
+        project(path);
+        let manifest = path.join("jade.toml");
+        let text = std::fs::read_to_string(&manifest)
+            .unwrap()
+            .replace("name='hello'", &format!("name='std/comm/{name}'"));
+        std::fs::write(manifest, format!("{text}\n[[dependencies]]\nname='std/comm/{dep}'\nversion='1.0.0'\npath='../{dep}'\n")).unwrap();
+    }
+    let (local, remote) = projects(&message, "dev.zero.ai.dhttp.net").unwrap();
+    assert_eq!(local.len(), 2);
+    assert_eq!(local["std/comm/message"], message.canonicalize().unwrap());
+    assert_eq!(local["std/comm/group"], group.canonicalize().unwrap());
+    assert!(remote.is_empty());
+
+    let manifest = group.join("jade.toml");
+    let text = std::fs::read_to_string(&manifest)
+        .unwrap()
+        .replace("path='../message'", "");
+    std::fs::write(&manifest, &text).unwrap();
+    assert!(
+        projects(&message, "dev.zero.ai.dhttp.net")
+            .unwrap()
+            .1
+            .is_empty()
+    );
+    let text = text.replace(
+        "name='std/comm/message'\nversion='1.0.0'",
+        "name='std/comm/message'\nversion='2.0.0'",
+    );
+    std::fs::write(&manifest, text).unwrap();
+    assert!(projects(&message, "dev.zero.ai.dhttp.net").is_err());
+}
+
+#[test]
+fn conflicting_versions_in_one_manifest_are_rejected() {
     let root = tempfile::tempdir().unwrap();
     project(root.path());
     let manifest = std::fs::read_to_string(root.path().join("jade.toml")).unwrap();
-    std::fs::write(
-        root.path().join("jade.toml"),
-        format!("{manifest}\n[[dependencies]]\nname='hello'\nversion='1.0.0'\npath='.'\n"),
-    )
-    .unwrap();
-    assert!(
-        projects(root.path(), "dev.zero.ai.dhttp.net")
-            .unwrap_err()
-            .message
-            .contains("dependency")
-    );
     std::fs::write(root.path().join("jade.toml"), format!("{manifest}\n[[dependencies]]\nname='message'\nversion='0.2.1'\n\n[[dependencies]]\nname='message'\nversion='0.3.0'\n")).unwrap();
     assert!(projects(root.path(), "dev.zero.ai.dhttp.net").is_err());
 }
@@ -311,6 +261,15 @@ impl std::fmt::Display for DevelopmentPeer {
         formatter.write_str("development test host")
     }
 }
+impl dhttp::resolve::Publish for DevelopmentPeer {
+    fn publish<'a>(
+        &'a self,
+        _: &mut dyn Iterator<Item = dhttp::resolve::EndpointAddr>,
+    ) -> dhttp::resolve::PublishFuture<'a> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
 impl dhttp::resolve::Resolve for DevelopmentPeer {
     fn lookup<'a>(
         &'a self,
@@ -333,30 +292,31 @@ async fn real_http3_installs_exact_dependencies_using_ordinary_identity_credenti
     };
 
     use http_body_util::BodyExt;
-    use qprotocol::{Dock, UdpSocket};
+    use qprotocol::Dock;
     let root = tempfile::tempdir().unwrap();
     let host = "dev.zero.ai.dhttp.net";
     crate::test_credentials::generate(root.path(), &[("dev.zero.ai", host, &"a".repeat(64))]);
     let profile =
-        dhttp_home::identity::IdentityProfile::try_from(root.path().join("dev.zero.ai")).unwrap();
+        genmeta_identity::home::IdentityProfile::try_from(root.path().join("dev.zero.ai")).unwrap();
     let ca = std::fs::read(root.path().join("ca.crt")).unwrap();
-    let peer = Arc::new(UdpSocket::bind("127.0.0.1:0".parse().unwrap()).unwrap());
-    Dock::global().add(peer.clone()).unwrap().unwrap();
-    dhttp::DhttpNetwork::init().await.unwrap();
+    let peer = Dock::global()
+        .ephemeral_socket("127.0.0.1:0".parse().unwrap())
+        .unwrap();
+    dhttp::init().await.unwrap();
     qtls::RootCerts::set(
         rustls_pemfile::certs(&mut ca.as_slice())
             .collect::<std::result::Result<Vec<_>, _>>()
             .unwrap(),
     )
     .unwrap();
-    dhttp::resolve::Resolver::add(Arc::new(DevelopmentPeer(
-        dhttp::resolve::EndpointAddr::direct(peer.local_addr().unwrap()),
+    dhttp::resolve::NameService::add(Arc::new(DevelopmentPeer(
+        dhttp::resolve::EndpointAddr::direct(peer.socket().address()),
     )));
-    let endpoint = dhttp::Endpoint::new(
+    let endpoint = dhttp::Endpoint::from(
         qbase::endpoint::Endpoint::new(
             host,
-            profile.load_certs().await.unwrap(),
-            profile.load_key().await.unwrap(),
+            profile.load_certificates().await.unwrap(),
+            profile.load_private_key().await.unwrap(),
             profile.load_ocsp().await.unwrap(),
         )
         .unwrap(),
@@ -374,7 +334,7 @@ async fn real_http3_installs_exact_dependencies_using_ordinary_identity_credenti
                     let dependency = dependency.clone();
                     async move {
                         assert_eq!(request.method(), http::Method::POST);
-                        assert_eq!(request.uri().path(), "/std/sys/pkg/install");
+                        assert_eq!(request.uri().path(), "/std/sys/package");
                         let handshake = request
                             .extensions()
                             .get::<dhttp::HandshakeSummary>()
@@ -392,16 +352,13 @@ async fn real_http3_installs_exact_dependencies_using_ordinary_identity_credenti
                         let body = http_body_util::Full::new(bytes::Bytes::from(
                             serde_json::to_vec(&saved).unwrap(),
                         ))
-                        .map_err(|never| match never {})
                         .boxed_unsync();
                         Ok::<_, dhttp::BoxError>(http::Response::new(body))
                     }
                 }
             }),
         )
-        .await
         .unwrap();
-    let listener = tokio::spawn(listener);
     assert!(!profile.path().join("code-signing").exists());
     install_from_host(&endpoint, host, std::slice::from_ref(&dependency))
         .await
@@ -414,7 +371,7 @@ async fn real_http3_installs_exact_dependencies_using_ordinary_identity_credenti
             .code,
         "E_INSTALL_FAILED"
     );
-    listener.abort();
+    drop(listener);
 }
 
 #[tokio::test]
@@ -448,307 +405,93 @@ fn changing_the_root_author_requires_restarting_the_running_identity() {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
-async fn hierarchical_preview_maps_complete_paths_and_migrates_previous_data() {
+async fn dev_install_receives_one_manifest_for_the_entire_cycle() {
+    use std::os::unix::fs::PermissionsExt;
     let root = tempfile::tempdir().unwrap();
-    let source = root.path().join("project");
-    std::fs::create_dir(&source).unwrap();
-    project(&source);
-    let config = source.join("jade.toml");
+    let profile = root.path().join("identity");
+    std::fs::create_dir(&profile).unwrap();
+    let script = root.path().join("pishoo");
     std::fs::write(
-        &config,
-        std::fs::read_to_string(&config)
-            .unwrap()
-            .replace("name='hello'", "name='comm/group'\nauthor='test.sky.lee'"),
+        &script,
+        r#"#!/bin/sh
+set -eu
+test "$#" = 5
+test "$1" = dev-install
+test "$2" = --profile
+test "$4" = --manifest
+test ! -e "$3/received.json"
+cp "$5" "$3/received.json"
+"#,
     )
     .unwrap();
-    let profile = root.path().join("profile");
-    std::fs::create_dir_all(profile.join(".volume/comm%2Fgroup")).unwrap();
-    std::fs::write(
-        profile.join(".volume/comm%2Fgroup/database"),
-        b"existing data",
-    )
-    .unwrap();
-    let (name, files) = build(&source, "test.sky.lee.dhttp.net").await.unwrap();
-    assert_eq!(name, "comm/group");
-    crate::pack::run(source.clone(), None, false).await.unwrap();
-    assert!(source.join("build/comm/group-1.0.0.waz").is_file());
-    let (_, first) = publish(&profile, &name, &files, false).unwrap();
-    assert_eq!(
-        std::fs::read(profile.join("app/comm/group.1.0.0/index.html")).unwrap(),
-        b"first"
-    );
-    assert_eq!(
-        std::fs::read(profile.join(".volume/comm/group/database")).unwrap(),
-        b"existing data"
-    );
-    let (_, second) = publish(&profile, &name, &files, false).unwrap();
-    assert!(!remove_published(&profile, &name, &first).unwrap());
-    assert!(remove_published(&profile, &name, &second).unwrap());
-    assert!(!profile.join("lib/comm/group.preview").exists());
-    assert!(profile.join(".volume/comm/group/database").is_file());
-}
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let stage = tempfile::tempdir().unwrap();
+    let packages = vec![
+        json!({"name":"std/comm/message","author":"dev.genmeta.tech.dhttp.net","version":"0.3.8","wasm":stage.path().join("message.wasm"),"app":null,"dependencies":[{"name":"std/comm/group","version":"0.1.5"}]}),
+        json!({"name":"std/comm/group","author":"dev.genmeta.tech.dhttp.net","version":"0.1.5","wasm":stage.path().join("group.wasm"),"app":null,"dependencies":[{"name":"std/comm/message","version":"0.3.8"}]}),
+    ];
+    install_batch(script.as_os_str(), &profile, stage.path(), &packages)
+        .await
+        .unwrap();
+    let manifest: Value =
+        serde_json::from_slice(&std::fs::read(profile.join("received.json")).unwrap()).unwrap();
+    assert_eq!(manifest, json!(packages));
+    assert!(!profile.join("lib").exists());
+    assert!(!profile.join("app").exists());
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn preview_fixture(version: &str, backend: bool, frontend: bool) -> BTreeMap<String, Vec<u8>> {
-    let mut files = BTreeMap::from([(
-        "manifest.json".into(),
-        serde_json::to_vec(&json!({
-            "package":{"author":"test.sky.lee.dhttp.net","name":"comm/group","version":version}
-        }))
-        .unwrap(),
-    )]);
-    if backend {
-        files.insert(
-            "backend.wasm".into(),
-            format!("backend {version}").into_bytes(),
-        );
-    }
-    if frontend {
-        files.insert(
-            "public/index.html".into(),
-            format!("frontend {version}").into_bytes(),
-        );
-    }
-    files
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-#[test]
-fn preview_version_and_composition_changes_restore_installed_resources() {
-    let profile = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(profile.path().join("lib/comm")).unwrap();
-    std::fs::create_dir_all(profile.path().join("app/comm/group")).unwrap();
-    std::fs::write(
-        profile.path().join("lib/comm/group.wasm.1.0.0"),
-        b"installed backend",
+    let error = install_batch(
+        std::ffi::OsStr::new("/usr/bin/false"),
+        &profile,
+        stage.path(),
+        &packages,
     )
-    .unwrap();
-    std::fs::write(
-        profile.path().join("app/comm/group/index.html"),
-        b"installed frontend",
-    )
-    .unwrap();
-    let (_, first) = publish(
-        profile.path(),
-        "comm/group",
-        &preview_fixture("1.0.0", true, true),
-        false,
-    )
-    .unwrap();
-    assert_eq!(
-        std::fs::read(profile.path().join("lib/comm/group.wasm.1.0.0")).unwrap(),
-        b"backend 1.0.0"
-    );
-    let (_, second) = publish(
-        profile.path(),
-        "comm/group",
-        &preview_fixture("2.0.0", true, true),
-        false,
-    )
-    .unwrap();
-    assert!(!remove_published(profile.path(), "comm/group", &first).unwrap());
-    assert_eq!(
-        std::fs::read(profile.path().join("lib/comm/group.wasm.1.0.0")).unwrap(),
-        b"installed backend"
-    );
-    assert_eq!(
-        std::fs::read(profile.path().join("lib/comm/group.wasm.2.0.0")).unwrap(),
-        b"backend 2.0.0"
-    );
-    let (_, third) = publish(
-        profile.path(),
-        "comm/group",
-        &preview_fixture("2.0.0", false, true),
-        false,
-    )
-    .unwrap();
-    assert!(!remove_published(profile.path(), "comm/group", &second).unwrap());
-    assert!(!profile.path().join("lib/comm/group.wasm.2.0.0").exists());
-    assert!(remove_published(profile.path(), "comm/group", &third).unwrap());
-    assert_eq!(
-        std::fs::read(profile.path().join("app/comm/group/index.html")).unwrap(),
-        b"installed frontend"
-    );
-    assert!(!profile.path().join("dev").exists());
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-#[test]
-fn failed_preview_publication_rolls_back_live_resources_and_marker() {
-    let profile = tempfile::tempdir().unwrap();
-    let (_, published) = publish(
-        profile.path(),
-        "comm/group",
-        &preview_fixture("1.0.0", true, true),
-        false,
-    )
-    .unwrap();
-    // Simulate the link and ownership record left by an older Jade.
-    use std::os::unix::fs::MetadataExt;
-    let link = profile.path().join("app/comm/group");
-    std::os::unix::fs::symlink("group.1.0.0", &link).unwrap();
-    let metadata = link.symlink_metadata().unwrap();
-    let state_path = profile.path().join("lib/comm/group.preview/state.json");
-    let mut state: Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
-    state["app_link"] = json!({"dev":metadata.dev(),"ino":metadata.ino()});
-    std::fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
-
-    let outside = tempfile::NamedTempFile::new().unwrap();
-    std::os::unix::fs::symlink(
-        outside.path(),
-        profile.path().join("lib/comm/group.wasm.2.0.0"),
-    )
-    .unwrap();
-    assert!(
-        publish(
-            profile.path(),
-            "comm/group",
-            &preview_fixture("2.0.0", true, true),
-            false
-        )
-        .is_err()
-    );
-    assert_eq!(
-        std::fs::read(profile.path().join("lib/comm/group.wasm.1.0.0")).unwrap(),
-        b"backend 1.0.0"
-    );
-    assert_eq!(
-        std::fs::read(profile.path().join("app/comm/group.1.0.0/index.html")).unwrap(),
-        b"frontend 1.0.0"
-    );
-    assert_eq!(std::fs::read_link(&link).unwrap(), Path::new("group.1.0.0"));
-    assert!(remove_published(profile.path(), "comm/group", &published).unwrap());
-    assert!(link.symlink_metadata().is_err());
-    assert!(outside.path().exists());
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-#[test]
-fn cleanup_preserves_files_replaced_by_a_formal_installer() {
-    let profile = tempfile::tempdir().unwrap();
-    let (_, published) = publish(
-        profile.path(),
-        "comm/group",
-        &preview_fixture("1.0.0", true, true),
-        false,
-    )
-    .unwrap();
-    let replacement = profile.path().join("lib/comm/replacement.wasm");
-    std::fs::write(&replacement, b"new release").unwrap();
-    std::fs::rename(
-        &replacement,
-        profile.path().join("lib/comm/group.wasm.1.0.0"),
-    )
-    .unwrap();
-    std::fs::rename(
-        profile.path().join("app/comm/group.1.0.0"),
-        profile.path().join("app/comm/old"),
-    )
-    .unwrap();
-    std::fs::create_dir(profile.path().join("app/comm/group.1.0.0")).unwrap();
-    std::fs::write(
-        profile.path().join("app/comm/group.1.0.0/index.html"),
-        b"new release app",
-    )
-    .unwrap();
-    assert!(remove_published(profile.path(), "comm/group", &published).unwrap());
-    assert_eq!(
-        std::fs::read(profile.path().join("lib/comm/group.wasm.1.0.0")).unwrap(),
-        b"new release"
-    );
-    assert_eq!(
-        std::fs::read(profile.path().join("app/comm/group.1.0.0/index.html")).unwrap(),
-        b"new release app"
-    );
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-#[tokio::test]
-async fn std_prefixed_package_previews_use_the_namespace_once_and_reuse_legacy_data() {
-    let root = tempfile::tempdir().unwrap();
-    let source = root.path().join("project");
-    std::fs::create_dir(&source).unwrap();
-    project(&source);
-    let config = source.join("jade.toml");
-    std::fs::write(
-        &config,
-        std::fs::read_to_string(&config)
-            .unwrap()
-            .replace("name='hello'", "name='std/comm/demo'"),
-    )
-    .unwrap();
-    let api = serde_json::json!({"openapi":"3.1.0","info":{"title":"Demo","version":"1.0.0"},"paths":{"/echo":{"get":{"operationId":"echo","summary":"Echo","responses":{"200":{"description":"OK"}}}}}});
-    let backend = crate::pack::embedded_openapi(
-        include_bytes!("../fixtures/wasi-http-read-request-then-respond.wasm").to_vec(),
-        Some(&serde_json::to_vec(&api).unwrap()),
-    )
-    .unwrap();
-    std::fs::write(source.join("lib.wasm"), &backend).unwrap();
-    let profile = root.path().join("profile");
-    std::fs::create_dir_all(profile.join(".volume/std/comm%2Fdemo")).unwrap();
-    std::fs::write(
-        profile.join(".volume/std/comm%2Fdemo/database"),
-        "existing data",
-    )
-    .unwrap();
-    let (name, files) = build(&source, "dev.genmeta.tech.dhttp.net").await.unwrap();
-    let (_, published) = publish(&profile, &name, &files, false).unwrap();
-    assert_eq!(name, "std/comm/demo");
-    assert_eq!(
-        std::fs::read(profile.join("lib/std/comm/demo.wasm.1.0.0")).unwrap(),
-        backend
-    );
-    assert!(
-        profile
-            .join("lib/std/comm/demo.preview/manifest.json")
-            .is_file()
-    );
-    assert!(profile.join("app/comm/demo.1.0.0/index.html").is_file());
-    assert!(profile.join("app/comm/demo").symlink_metadata().is_err());
-    assert_eq!(
-        std::fs::read(profile.join(".volume/std/comm/demo/database")).unwrap(),
-        b"existing data"
-    );
-    assert!(!profile.join("lib/std/std").exists());
-    assert!(!profile.join(".volume/std/std").exists());
-    assert!(remove_published(&profile, &name, &published).unwrap());
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-#[test]
-fn a_watcher_cannot_republish_resources_taken_over_by_an_installer() {
-    let profile = tempfile::tempdir().unwrap();
-    let (_, published) = publish(
-        profile.path(),
-        "comm/group",
-        &preview_fixture("1.0.0", true, true),
-        false,
-    )
-    .unwrap();
-    let replacement = profile.path().join("lib/comm/replacement.wasm");
-    std::fs::write(&replacement, b"formal replacement").unwrap();
-    std::fs::rename(
-        replacement,
-        profile.path().join("lib/comm/group.wasm.1.0.0"),
-    )
-    .unwrap();
-    let error = super::publish(
-        profile.path(),
-        "comm/group",
-        &preview_fixture("1.0.0", true, true),
-        false,
-        Some(&published),
-    )
+    .await
     .unwrap_err();
-    assert_eq!(error.code, "E_DEV_REPLACED");
-    assert_eq!(
-        std::fs::read(profile.path().join("lib/comm/group.wasm.1.0.0")).unwrap(),
-        b"formal replacement"
+    assert_eq!(error.code, "E_INSTALL_FAILED");
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn fresh_archives_only_the_selected_data_volume() {
+    let root = tempfile::tempdir().unwrap();
+    let data = data_directory(root.path(), "std/comm/group", "dev.genmeta.tech.dhttp.net");
+    let other = data_directory(
+        root.path(),
+        "std/comm/message",
+        "dev.genmeta.tech.dhttp.net",
     );
-    remove_published(profile.path(), "comm/group", &published).unwrap();
+    for path in [&data, &other] {
+        std::fs::create_dir_all(path).unwrap();
+        std::fs::write(path.join("database"), b"saved").unwrap();
+    }
+    let reports = [json!({"data_directory":data,"has_api":true})];
+    archive_data(root.path(), &reports).unwrap();
+    assert!(!data.exists());
+    assert!(other.join("database").is_file());
+    let archive = std::fs::read_dir(data.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(".group-previous-")
+        })
+        .unwrap();
+    assert_eq!(std::fs::read(archive.join("database")).unwrap(), b"saved");
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn namespaces_are_applied_once_in_development_storage() {
+    let root = Path::new("/example");
+    let author = "dev.genmeta.tech.dhttp.net";
+    let standard = root.join(".volume/std/comm/group");
+    assert_eq!(data_directory(root, "std/comm/group", author), standard);
+    assert_eq!(data_directory(root, "comm/group", author), standard);
     assert_eq!(
-        std::fs::read(profile.path().join("lib/comm/group.wasm.1.0.0")).unwrap(),
-        b"formal replacement"
+        data_directory(root, "comm/group", "dev.zero.ai.dhttp.net"),
+        root.join(".volume/comm/group")
     );
 }
 

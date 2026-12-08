@@ -36,14 +36,13 @@ or subscription.
 
 Open the App URL printed by Jade. Edit `web/index.html`, `web/src/main.js`,
 `web/src/style.css` and `wasm/src/lib.rs`; Jade rebuilds on changes.
-The selected development identity stores each backend as
-`lib/<full-name>.wasm.<project-version>` and frontend as
-`app/<full-name>.<project-version>/`. The active App entry links to its version directory. `lib/<name>.preview/` records file ownership and
-retains overwritten resources. Complete package name segments form directories.
-Ctrl+C restores resources still owned by this watcher and keeps development data.
-A running watcher reports `E_DEV_REPLACED` after an installer or another watcher
-takes over its files. Restart `jade run` to start a new preview.
-See the [host directory tree](../../pishoo-projects/pishoo/docs/jade-run.md#files-and-data).
+Jade builds the local dependency graph, including cycles, then calls
+`pishoo dev-install --manifest` once per build. Pishoo verifies the batch and
+hot-reloads the registered changes. The selected identity stores each backend
+as `lib/<full-name>.wasm.<project-version>` and frontend as
+`app/<full-name>.<project-version>/`. Ctrl+C stops the watcher. Installed
+packages and data remain available. Use `--fresh` to archive the previous
+development data before installing the first build.
 
 The default template includes an English welcome page with a Chinese language
 switch and a GET `/whoami` API. The API reads the verified **visitor's** name;

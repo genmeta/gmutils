@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
-use dhttp_home as home;
 use dhttp_identity::name::DhttpName as Name;
+use genmeta_identity::home;
 use snafu::Snafu;
 use tokio::io;
 
@@ -23,12 +23,12 @@ pub enum Error {
     #[snafu(display("failed to load explicit identity `{name}`"))]
     LoadExplicitIdentity {
         name: Name<'static>,
-        source: dhttp_home::identity::ssl::ResolveIdentityProfileError,
+        source: genmeta_identity::home::ssl::ResolveIdentityProfileError,
     },
 
     #[snafu(display("failed to load identity certificate and key"))]
     LoadIdentitySsl {
-        source: dhttp_home::identity::ssl::LoadIdentityError,
+        source: genmeta_identity::home::ssl::LoadIdentityError,
     },
 
     #[snafu(display("failed to build dhttp endpoint"))]

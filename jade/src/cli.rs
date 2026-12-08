@@ -42,7 +42,7 @@ pub(super) enum Command {
         #[arg(long, requires = "output")]
         overwrite: bool,
     },
-    /// Build and watch local projects on the selected development identity
+    /// Build, install and watch local projects on the selected development identity
     #[command(version)]
     Run {
         #[arg(default_value = ".")]
@@ -240,7 +240,7 @@ serde_json = "1"
     if matches!(template, Template::Api | Template::Fullstack) {
         readme.push_str("API: `wasm/src/lib.rs`. Requires Rust with `wasm32-wasip2` installed. Keep `ROUTES` in sync with the handlers.\n\n");
     }
-    readme.push_str("## Develop locally\n\nStart Pishoo, then run:\n\n```sh\njade run\n```\n\nRun and build both use `package.author` when configured. Otherwise they select the `dev` child of your DHTTP default identity, retaining an existing development child. For example, a default of `alex.chen` selects `dev.alex.chen`; a main name `dev.wang` selects `dev.dev.wang`. If neither author nor default is configured, Jade asks you to configure one. It never invents a fallback name. The selected identity needs ordinary hosting credentials; follow Jade's setup hint if they are missing. No developer certificate or subscription is needed. Changes rebuild automatically; Ctrl+C removes local code and keeps data.\n\nThe visitor accessing the application can differ from its author and host. Local run does not generate or change the release WAZ.\n\n");
+    readme.push_str("## Develop locally\n\nStart Pishoo, then run:\n\n```sh\njade run\n```\n\nRun and build both use `package.author` when configured. Otherwise they select the `dev` child of your DHTTP default identity, retaining an existing development child. For example, a default of `alex.chen` selects `dev.alex.chen`; a main name `dev.wang` selects `dev.dev.wang`. If neither author nor default is configured, Jade asks you to configure one. It never invents a fallback name. The selected identity needs ordinary hosting credentials; follow Jade's setup hint if they are missing. No developer certificate or subscription is needed. Changes rebuild and install together through Pishoo. Ctrl+C stops watching; installed packages and their data remain.\n\nThe visitor accessing the application can differ from its author and host. Local run does not generate or change the release WAZ.\n\n");
     if matches!(
         template,
         Template::Static | Template::Web | Template::Fullstack

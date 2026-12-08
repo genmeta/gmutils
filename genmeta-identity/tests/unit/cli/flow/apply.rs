@@ -34,7 +34,7 @@ impl ServerFixture {
         Self { root, home, target }
     }
 
-    fn profile(&self) -> dhttp_home::identity::IdentityProfile {
+    fn profile(&self) -> crate::home::IdentityProfile {
         self.home
             .identity_profile((self.target.dhttp_name()).as_full())
             .expect("validated identity name")
@@ -87,19 +87,19 @@ fn resolved_with(status: Option<LocalIdentityStatus>) -> ResolvedApplyTarget {
 fn certificate_action_tracks_exact_local_material_lifecycle() {
     assert_eq!(
         certificate_action(&resolved_with(None)),
-        dhttp::log::cert::CertificateAction::Apply,
+        crate::cli::certificate_log::CertificateAction::Apply,
     );
     assert_eq!(
         certificate_action(&resolved_with(Some(LocalIdentityStatus::Invalid {
             detail: "certificate is unreadable".to_string(),
         }))),
-        dhttp::log::cert::CertificateAction::Replace,
+        crate::cli::certificate_log::CertificateAction::Replace,
     );
     assert_eq!(
         certificate_action(&resolved_with(Some(LocalIdentityStatus::Ready {
             expires_at: 1_900_000_000,
         }))),
-        dhttp::log::cert::CertificateAction::Replace,
+        crate::cli::certificate_log::CertificateAction::Replace,
     );
 }
 
@@ -130,7 +130,7 @@ async fn noninteractive_apply_does_not_create_server_configuration_or_default_fi
             .await
             .unwrap()
     );
-    assert!(!fixture.profile().config_db_path().exists());
+    assert!(!fixture.profile().join("db/config.db").exists());
     assert!(
         !fixture
             .profile()

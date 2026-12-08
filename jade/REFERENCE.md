@@ -9,7 +9,7 @@ and annual subscription. Merely registering a normal `dev.` child does not grant
 signing entitlement. Certificates have codeSigning, clientAuth, and serverAuth.
 Ordinary TLS certificates cannot sign releases.
 
-Jade uses `dhttp-home`, including `DHTTP_HOME` when set. Developer credentials use
+Jade uses the DHTTP profile directory, including `DHTTP_HOME` when set. Developer credentials use
 only the normal `<profile>/ssl/fullchain.crt` and `ssl/privkey.pem`, with OCSP in
 `ssl/stapling.ocsp`. Developer issuance and renewal replace the certificate and
 private key together through the normal identity transaction. Signing, upload and
@@ -387,9 +387,8 @@ and signature value. `payload_sha256` covers the original manifest prefix before
 that table and all other release files. `package_sha256` covers the complete
 signed ZIP. See [the WAZ format](FORMAT.md) for exact bytes and limits.
 
-Historical WAZ v1 JSON packages retain their original layout and signing rules.
-Old WEBC release files require rebuilding from source. Rollout prepares the
-store and host readers before publishing WAZ v2 application packages.
+Jade accepts WAZ v2 for release input. Rebuild WAZ v1 and earlier WEBC artifacts
+from source before publishing with Jade.
 
 ## Output and validation
 
@@ -428,6 +427,6 @@ packages through `genmeta install/update/uninstall`.
 `jade/tests/scripts/code-signing.sh --offline` builds into a dedicated
 `target/code-signing-tests` directory with the disposable test Root compiled in.
 It runs package, build and launcher regression tests. This is a test artifact,
-not a release binary. The locked dhttp 0.7.1 consumes `DHTTP_ROOT_CA_PEM` as PEM
+not a release binary. The `genmeta-identity` build consumes `DHTTP_ROOT_CA_PEM` as PEM
 text at compile time; a runtime variable or a `DHTTP_ROOT_CA` file path does not
 change its trust anchor. Production builds must supply their approved PEM.

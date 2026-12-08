@@ -1,7 +1,7 @@
 [package]
 name = "genmeta-discover"
 description = "mdns discover services"
-version = "0.5.1"
+version = "0.5.1-preview.1"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -11,6 +11,7 @@ keywords = ["genmeta", "dhttp", "mdns", "discovery", "cli"]
 categories = ["command-line-utilities", "network-programming"]
 
 [dependencies]
+qprotocol.workspace = true
 socket2 = { workspace = true, features = ["all"] }
 ddns.workspace = true
 clap = { workspace = true }
@@ -20,4 +21,3 @@ snafu = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
-tracing-appender = { workspace = true }

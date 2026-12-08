@@ -1,11 +1,6 @@
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 use base64::engine::general_purpose::STANDARD;
-use sha2::{Digest, Sha256};
-use webc::v3::{
-    SignatureAlgorithm, Timestamps,
-    write::{Directory, FileEntry, Writer},
-};
 
 use super::*;
 use crate::{
@@ -89,10 +84,38 @@ fn metadata(kind: &str, name: &str, dependencies: Value) -> Value {
 }
 
 fn build(metadata: &Value, authority: Option<&dhttp::LocalAuthority>, content: &str) -> Vec<u8> {
-    let internal = build_projection(metadata, None, content);
-    let container =
-        webc::Container::from_bytes_and_version(internal.into(), webc::Version::V3).unwrap();
-    let mut files = crate::archive::waz_export(&container).unwrap();
+    let mut package = json!({
+        "author": metadata["author"], "name": metadata["name"], "version": metadata["version"],
+        "title": metadata["title"], "description": metadata["description"], "license": metadata["license"],
+        "release-notes": metadata["changelog"],
+    });
+    if let Some(repository) = metadata.get("repository") {
+        package["repository"] = repository.clone();
+    }
+    let mut manifest =
+        json!({"format":"waz/2", "package":package, "dependencies":metadata["dependencies"]});
+    let mut files = BTreeMap::new();
+    if metadata["kind"] == "lib" {
+        let doc = serde_json::to_vec(&json!({
+            "openapi":"3.1.0","info":{"title":"Upload API","description":content,"version":"1.0.0"},
+            "paths":{"/page":{"get":{"operationId":"readPage","summary":"Read page","responses":{"200":{"description":"OK"}}}}}
+        })).unwrap();
+        let backend = crate::pack::embedded_openapi(
+            include_bytes!("../fixtures/upload-handler.wasm").to_vec(),
+            Some(&doc),
+        )
+        .unwrap();
+        let path = format!("wasm/{}.wasm", metadata["name"].as_str().unwrap());
+        manifest["wasm"] = path.clone().into();
+        files.insert(path, backend);
+    } else {
+        manifest["web"] = "web".into();
+        files.insert("web/index.html".into(), content.as_bytes().to_vec());
+    }
+    files.insert(
+        "manifest.toml".into(),
+        toml::to_string_pretty(&manifest).unwrap().into_bytes(),
+    );
     if let Some(authority) = authority {
         let payload = crate::archive::waz_payload(&files).unwrap();
         let mut input = b"pishoo-waz-signature-v2\0".to_vec();
@@ -111,88 +134,6 @@ fn build(metadata: &Value, authority: Option<&dhttp::LocalAuthority>, content: &
             .extend_from_slice(toml::to_string_pretty(&envelope).unwrap().as_bytes());
     }
     crate::archive::waz_write(&files).unwrap()
-}
-
-fn build_projection(
-    metadata: &Value,
-    authority: Option<&dhttp::LocalAuthority>,
-    content: &str,
-) -> Vec<u8> {
-    let kind = metadata["kind"].as_str().unwrap();
-    let mut annotation = metadata.clone();
-    for key in [
-        "id",
-        "author",
-        "name",
-        "version",
-        "description",
-        "license",
-        "repository",
-        "kind",
-    ] {
-        annotation.as_object_mut().unwrap().remove(key);
-    }
-    if let Some(dependencies) = annotation["dependencies"].as_array_mut() {
-        for dependency in dependencies {
-            if let Some(fields) = dependency.as_object_mut()
-                && let Some(author) = fields.remove("author")
-            {
-                fields.insert("publisher".into(), author);
-            }
-        }
-    }
-    let mut wapm = json!({"name":metadata["id"],"version":metadata["version"],"description":metadata["description"],"license":"MIT"});
-    if let Some(repository) = metadata.get("repository") {
-        wapm["repository"] = repository.clone();
-    }
-    let mut manifest: webc::metadata::Manifest = serde_json::from_value(json!({"package":{
-        "wapm":wapm,"pishoo":annotation,"fs":if kind=="app" {json!([{"volume_name":"public","mount_path":"/public"}])} else {json!([])}
-    }})).unwrap();
-    let backend = if kind == "lib" {
-        let doc=serde_json::to_vec(&json!({"openapi":"3.1.0","info":{"title":"Upload API","description":content,"version":"1.0.0"},
-            "paths":{"/page":{"get":{"operationId":"readPage","summary":"Read page","responses":{"200":{"description":"OK"}}}}}})).unwrap();
-        let backend = crate::pack::embedded_openapi(
-            include_bytes!("../fixtures/upload-handler.wasm").to_vec(),
-            Some(&doc),
-        )
-        .unwrap();
-        manifest.atoms=serde_json::from_value(json!({"backend":{"kind":"https://webc.org/kind/wasm","signature":format!("sha256:{}",STANDARD.encode(Sha256::digest(&backend)))}})).unwrap();
-        backend
-    } else {
-        Vec::new()
-    };
-    let make = || {
-        let mut writer = Writer::default()
-            .write_manifest(&manifest)
-            .unwrap()
-            .write_atoms(if kind == "lib" {
-                BTreeMap::from([(
-                    "backend".parse().unwrap(),
-                    FileEntry::borrowed(&backend, Timestamps::default()),
-                )])
-            } else {
-                BTreeMap::new()
-            })
-            .unwrap();
-        if kind == "app" {
-            writer
-                .write_volume(
-                    "public",
-                    Directory::new(
-                        BTreeMap::from([(
-                            "index.html".parse().unwrap(),
-                            content.as_bytes().to_vec().into(),
-                        )]),
-                        Timestamps::default(),
-                    ),
-                )
-                .unwrap();
-        }
-        writer
-    };
-    let unsigned = make().finish(SignatureAlgorithm::None).unwrap().to_vec();
-    assert!(authority.is_none());
-    unsigned
 }
 
 fn local(name: &str, owner: &str) -> dhttp::LocalAuthority {
@@ -289,7 +230,9 @@ fn parses_manifest_without_treating_it_as_verified_and_preserves_payload_identit
         let metadata = metadata(kind, "note", json!([]));
         let original = build(&metadata, Some(&alice), "test");
         let resigned = build(&metadata, Some(&rotated), "test");
-        assert_eq!(manifest_identity(&original).unwrap()["id"], metadata["id"]);
+        let files = crate::archive::waz_read(&original).unwrap();
+        let document = crate::archive::waz_manifest(&files).unwrap();
+        assert_eq!(manifest_identity(&document).unwrap()["id"], metadata["id"]);
         assert_ne!(digest(&original), digest(&resigned));
         assert_eq!(
             payload_digest(&original).unwrap(),
@@ -309,29 +252,21 @@ fn parses_manifest_without_treating_it_as_verified_and_preserves_payload_identit
         wrong["author"] = "bob.dhttp.net".into();
         assert!(verify_author(&wrong, &chain, &alice).is_err());
     }
-    for bytes in [vec![], b"not webc".to_vec(), b"\0webc003\x02".to_vec()] {
-        assert!(manifest_identity(&bytes).is_err());
-    }
+    assert!(manifest_identity(&json!({})).is_err());
 }
 
 #[tokio::test]
-async fn packages_omit_host_and_ignore_legacy_declarations() {
-    let authority = local("alice.dhttp.net", &"a".repeat(64));
-    for kind in ["app", "lib"] {
-        for host in [
-            None,
-            Some(json!({"unknown-capability":""})),
-            Some(json!(false)),
-        ] {
-            let mut metadata = metadata(kind, "note", json!([]));
-            if let Some(host) = host {
-                metadata["host"] = host;
-            }
-            let bytes = build(&metadata, Some(&authority), "test");
-            let inspected = inspect_package(&bytes).await.unwrap();
-            assert!(inspected.get("host").is_none());
-        }
-    }
+async fn package_inspection_rejects_unknown_manifest_fields() {
+    let source = metadata("app", "note", json!([]));
+    let mut files = crate::archive::waz_read(&build(&source, None, "test")).unwrap();
+    let mut manifest = crate::archive::waz_manifest(&files).unwrap();
+    manifest["host"] = true.into();
+    files.insert(
+        "manifest.toml".into(),
+        toml::to_string_pretty(&manifest).unwrap().into_bytes(),
+    );
+    let bytes = crate::archive::waz_write(&files).unwrap();
+    assert!(crate::package::inspect_contents(&bytes).await.is_err());
 }
 
 #[tokio::test]
@@ -374,6 +309,15 @@ impl std::fmt::Display for PeerResolver {
         formatter.write_str("upload loopback test peer")
     }
 }
+impl dhttp::resolve::Publish for PeerResolver {
+    fn publish<'a>(
+        &'a self,
+        _: &mut dyn Iterator<Item = dhttp::resolve::EndpointAddr>,
+    ) -> dhttp::resolve::PublishFuture<'a> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
 impl dhttp::resolve::Resolve for PeerResolver {
     fn lookup<'a>(
         &'a self,
@@ -391,12 +335,12 @@ impl dhttp::resolve::Resolve for PeerResolver {
 }
 
 async fn endpoint(root: &Path, directory: &str, name: &str) -> dhttp::Endpoint {
-    let profile = dhttp_home::identity::IdentityProfile::try_from(root.join(directory)).unwrap();
-    dhttp::Endpoint::new(
+    let profile = genmeta_identity::home::IdentityProfile::try_from(root.join(directory)).unwrap();
+    dhttp::Endpoint::from(
         qbase::endpoint::Endpoint::new(
             name,
-            profile.load_certs().await.unwrap(),
-            profile.load_key().await.unwrap(),
+            profile.load_certificates().await.unwrap(),
+            profile.load_private_key().await.unwrap(),
             profile.load_ocsp().await.unwrap(),
         )
         .unwrap(),
@@ -405,7 +349,7 @@ async fn endpoint(root: &Path, directory: &str, name: &str) -> dhttp::Endpoint {
 
 fn body(bytes: Vec<u8>) -> dhttp::Body {
     http_body_util::Full::new(bytes::Bytes::from(bytes))
-        .map_err(|never| match never {})
+        .map_err(Into::into)
         .boxed_unsync()
 }
 
@@ -425,7 +369,7 @@ async fn real_http3_publish_retry_dependencies_and_read_only_recovery() {
         atomic::{AtomicUsize, Ordering},
     };
 
-    use qprotocol::{Dock, UdpSocket};
+    use qprotocol::Dock;
     let root = tempfile::tempdir().unwrap();
     let owner = "a".repeat(64);
     credentials::generate(
@@ -438,17 +382,18 @@ async fn real_http3_publish_retry_dependencies_and_read_only_recovery() {
         ],
     );
     let ca = std::fs::read(root.path().join("ca.crt")).unwrap();
-    let peer = Arc::new(UdpSocket::bind("127.0.0.1:0".parse().unwrap()).unwrap());
-    Dock::global().add(peer.clone()).unwrap().unwrap();
-    dhttp::DhttpNetwork::init().await.unwrap();
+    let peer = Dock::global()
+        .ephemeral_socket("127.0.0.1:0".parse().unwrap())
+        .unwrap();
+    dhttp::init().await.unwrap();
     qtls::RootCerts::set(
         rustls_pemfile::certs(&mut ca.as_slice())
             .collect::<Result<Vec<_>, _>>()
             .unwrap(),
     )
     .unwrap();
-    dhttp::resolve::Resolver::add(Arc::new(PeerResolver(
-        dhttp::resolve::EndpointAddr::direct(peer.local_addr().unwrap()),
+    dhttp::resolve::NameService::add(Arc::new(PeerResolver(
+        dhttp::resolve::EndpointAddr::direct(peer.socket().address()),
     )));
     let store = endpoint(root.path(), "store", STORE_NAME).await;
     let client = endpoint(root.path(), "alice", "alice.dhttp.net").await;
@@ -456,7 +401,7 @@ async fn real_http3_publish_retry_dependencies_and_read_only_recovery() {
     // ordinary TLS credentials generated for the loopback transport fixture.
     let authority = local("alice.dhttp.net", &owner);
     let rotated_authority = local("alice.dhttp.net", &owner);
-    let upload_authority = client.local_authority().unwrap();
+    let upload_authority = client.local_authority().unwrap().unwrap();
     let packages = Arc::new(Mutex::new(BTreeMap::<String, (Vec<u8>, Value)>::new()));
     let puts = Arc::new(AtomicUsize::new(0));
     let gets = Arc::new(AtomicUsize::new(0));
@@ -526,8 +471,7 @@ async fn real_http3_publish_retry_dependencies_and_read_only_recovery() {
                 Ok(response(StatusCode::CREATED, proof))
             }
         }
-    })).await.unwrap();
-    let listening = tokio::spawn(listening);
+    })).unwrap();
     for kind in ["app", "lib"] {
         let metadata = metadata(kind, &format!("note-{kind}"), json!([]));
         let bytes = build(&metadata, Some(&authority), "test");
@@ -717,12 +661,12 @@ async fn real_http3_publish_retry_dependencies_and_read_only_recovery() {
     let count = puts.load(Ordering::SeqCst);
     let error = client
         .put(store_uri(&version_path(&lost).unwrap()).unwrap())
-        .expect_remote_owner_hash(OwnerHash::try_from("b".repeat(64).as_str()).unwrap())
+        .owner(OwnerHash::try_from("b".repeat(64).as_str()).unwrap())
         .await;
     assert!(error.is_err());
     assert_eq!(puts.load(Ordering::SeqCst), count);
-    listening.abort();
-    Dock::global().remove(&peer);
+    drop(listening);
+    drop(peer);
 }
 
 #[tokio::test]
@@ -745,7 +689,7 @@ async fn publication_inspection_is_local_and_requires_an_intact_signed_container
     files.get_mut("web/index.html").unwrap()[0] ^= 1;
     let tampered = crate::archive::waz_write(&files).unwrap();
     assert!(inspect_package(&tampered).await.is_err());
-    assert!(inspect_package(b"\0webc003").await.is_err());
+    assert!(inspect_package(b"not a ZIP").await.is_err());
 }
 
 #[tokio::test]
@@ -756,16 +700,16 @@ async fn a_valid_container_with_a_forged_signature_is_rejected_locally() {
     let mut files = crate::archive::waz_read(&bytes).unwrap();
     let mut envelope = crate::archive::waz_signature(&files).unwrap();
     let mut signature = STANDARD
-        .decode(envelope["signature"].as_str().unwrap())
+        .decode(envelope["value"].as_str().unwrap())
         .unwrap();
     let last = signature.len() - 1;
     signature[last] ^= 1;
-    envelope["signature"] = STANDARD.encode(signature).into();
+    envelope["value"] = STANDARD.encode(signature).into();
     let manifest = files.get_mut("manifest.toml").unwrap();
     let source = std::str::from_utf8(manifest).unwrap();
     let boundary = source.find("[signature]").unwrap();
     manifest.truncate(boundary);
-    let signature = json!({"signature":{"version":envelope["version"],"certificates":envelope["certificates"],"value":envelope["signature"]}});
+    let signature = json!({"signature":envelope});
     manifest.extend_from_slice(toml::to_string_pretty(&signature).unwrap().as_bytes());
     let forged = crate::archive::waz_write(&files).unwrap();
     assert!(crate::archive::waz_read(&forged).is_ok());

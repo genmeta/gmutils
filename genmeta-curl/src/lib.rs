@@ -61,7 +61,7 @@ pub fn display_identity(name: &str) -> std::borrow::Cow<'_, str> {
 }
 
 pub async fn run(mut options: Options) -> Result<(), Error> {
-    let _guard = init_console(&options);
+    init_console(&options);
     let progress_mode = ProgressMode::from_flags(
         options.silent,
         options.verbose,
@@ -74,31 +74,20 @@ pub async fn run(mut options: Options) -> Result<(), Error> {
 
     loop {
         let mut timing = Timing::new();
+        let (mut writer, reader) = tokio::io::duplex(64 * 1024);
+        let body = tokio_util::io::ReaderStream::new(reader)
+            .map(|result| result.map(http_body::Frame::data));
         let request = plan
             .request_builder()
-            .body(dhttp::WndBuf::new(64 * 1024))
+            .body(http_body_util::StreamBody::new(body))
             .context(curl_error::BuildRequestSnafu)?;
-        let (mut writer, response) = match tokio::time::timeout(session.connect_timeout, async {
-            let resolver = dhttp::resolve::Resolver::get();
-            let uri = dhttp::expand_uri_with_base(
-                session
-                    .identity_profile
-                    .as_ref()
-                    .map(|profile| profile.name()),
-                plan.uri.clone(),
-            )?;
+        let (sending, response) = match tokio::time::timeout(session.connect_timeout, async {
+            let resolver = qdns::NameService::get();
+            let uri = dhttp::expand_uri(session.endpoint.name(), plan.uri.clone())?;
             let name = lookup_name(&uri)?;
-            let records = resolver
-                .lookup(&name, "", None)
-                .await
-                .map_err(dhttp::Error::from)?;
-            wait_for_path(qprotocol::AddressBook::global(), records)
-                .await
-                .map_err(dhttp::Error::from)?;
-            match &session.endpoint {
-                Some(endpoint) => endpoint.from_request(request).await,
-                None => dhttp::Anonymous.from_request(request).await,
-            }
+            let records = resolver.lookup(&name, "", None).await?;
+            wait_for_path(dhttp::AddressBook::global(), records).await?;
+            session.endpoint.exchange(request).await
         })
         .await
         {
@@ -110,7 +99,9 @@ pub async fn run(mut options: Options) -> Result<(), Error> {
             .request(StreamId::UNAVAILABLE, &plan)
             .context(curl_error::WriteVerboseSnafu)?;
         let upload = async {
-            request::send_request_body(&plan, &mut writer, &verbose, progress_mode).await?;
+            let produce = request::send_request_body(&plan, &mut writer, &verbose, progress_mode);
+            let send = async { sending.await.context(curl_error::InitialMessageStreamSnafu) };
+            tokio::try_join!(produce, send)?;
             verbose
                 .request_sent()
                 .context(curl_error::WriteVerboseSnafu)
@@ -181,25 +172,25 @@ fn lookup_name(uri: &http::Uri) -> dhttp::Result<String> {
         .scheme_str()
         .is_some_and(|scheme| !matches!(scheme, "http" | "https" | "dhttp" | "ws" | "wss"))
     {
-        return Err(dhttp::Error::InvalidRequest {
-            message: "unsupported URI scheme".into(),
-        });
+        return Err(dhttp::Error::InvalidRequest(
+            "unsupported URI scheme".into(),
+        ));
     }
-    let host = uri.host().ok_or_else(|| dhttp::Error::InvalidRequest {
-        message: "URI has no remote authority".into(),
-    })?;
+    let host = uri
+        .host()
+        .ok_or_else(|| dhttp::Error::InvalidRequest("URI has no remote authority".into()))?;
     if host.contains('_')
         || !matches!(
             qtls::ServerName::try_from(host),
             Ok(qtls::ServerName::DnsName(_))
         )
     {
-        return Err(dhttp::Error::InvalidName {
-            name: host.to_owned(),
-        });
+        return Err(dhttp::Error::InvalidRequest(format!(
+            "invalid host: {host}"
+        )));
     }
     let host = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();
-    if host.ends_with(dhttp_home::DHTTP_SUFFIX) {
+    if host.ends_with(genmeta_identity::home::DHTTP_SUFFIX) {
         return Ok(host);
     }
     let target = uri
@@ -215,8 +206,8 @@ fn lookup_name(uri: &http::Uri) -> dhttp::Result<String> {
                 .parse::<u16>()
                 .ok()
                 .filter(|port| *port != 0)
-                .ok_or_else(|| dhttp::Error::InvalidRequest {
-                    message: "URI port must be between 1 and 65535".into(),
+                .ok_or_else(|| {
+                    dhttp::Error::InvalidRequest("URI port must be between 1 and 65535".into())
                 })?;
             Ok(format!("{host}:{port}"))
         }
@@ -228,45 +219,53 @@ fn lookup_name(uri: &http::Uri) -> dhttp::Result<String> {
 // wait for a local path matching its resolved target before initiating QUIC.
 // This preflight and connection establishment share the caller's timeout.
 async fn wait_for_path(
-    addresses: &qprotocol::AddressBook,
-    records: dhttp::resolve::RecordStream,
+    addresses: &dhttp::AddressBook,
+    records: qdns::RecordStream,
 ) -> io::Result<()> {
-    let mut updates = addresses.subscribe_ddns();
+    let updates = std::sync::Arc::new(PathUpdates::default());
+    let observe = addresses
+        .clone()
+        .change_then_publish_with_scope(updates.clone(), dhttp::Scopes::ALL);
+    tokio::pin!(observe);
     let mut records = records.fuse();
     let mut mediated = Vec::new();
-    let ready = |source: &dhttp::resolve::Source, peer| {
-        addresses.pathways_to(peer, source).into_iter().any(|path| {
-            let Some(socket) = qprotocol::QuicProtocol::global().find_socket(path.local()) else {
-                return false;
-            };
-            let Ok(bound) = socket.local_addr() else {
+    let ready = |source: &qdns::Source, peer| {
+        let registered = |local| {
+            let Some(socket) = qprotocol::QuicProtocol::global().find_socket(local) else {
                 return false;
             };
             qprotocol::Dock::global()
-                .find_socket(bound)
+                .find_socket(socket.address())
                 .is_some_and(|registered| std::sync::Arc::ptr_eq(&registered, &socket))
-        })
+        };
+        if let qdns::Source::Mdns { nic_ip } = source {
+            return addresses.mdns_query(*nic_ip).is_some_and(|bound| {
+                let local = qdns::EndpointAddr::direct(bound);
+                local.can_connect_to(peer) && registered(local)
+            });
+        }
+        addresses.matches(peer).into_iter().any(registered)
     };
     while !records.is_terminated() || !mediated.is_empty() {
         tokio::select! {
+            biased;
+            () = &mut observe, if !mediated.is_empty() => break,
+            () = updates.0.notified(), if !mediated.is_empty() => {
+                if mediated.iter().any(|(source, peer)| ready(source, *peer)) {
+                    return Ok(());
+                }
+            }
             record = records.next(), if !records.is_terminated() => {
                 if let Some((source, peer)) = record {
                     if ready(&source, peer) {
                         return Ok(());
                     }
-                    if matches!(peer, dhttp::resolve::EndpointAddr::Mediate { .. })
+                    if matches!(peer, qdns::EndpointAddr::Mediate { .. })
                         && peer.is_usable()
                         && !mediated.contains(&(source.clone(), peer))
                     {
                         mediated.push((source, peer));
                     }
-                }
-            }
-            changed = updates.changed(), if !mediated.is_empty() => {
-                changed.map_err(io::Error::other)?;
-                updates.borrow_and_update();
-                if mediated.iter().any(|(source, peer)| ready(source, *peer)) {
-                    return Ok(());
                 }
             }
         }
@@ -275,6 +274,25 @@ async fn wait_for_path(
         io::ErrorKind::NotConnected,
         "DNS lookup did not yield an available local path",
     ))
+}
+
+#[derive(Debug, Default)]
+struct PathUpdates(tokio::sync::Notify);
+
+impl std::fmt::Display for PathUpdates {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("curl local path updates")
+    }
+}
+
+impl qdns::Publish for PathUpdates {
+    fn publish<'a>(
+        &'a self,
+        _: &mut dyn Iterator<Item = qdns::EndpointAddr>,
+    ) -> qdns::PublishFuture<'a> {
+        self.0.notify_one();
+        Box::pin(async { Ok(()) })
+    }
 }
 
 /// Poll upload and response consumption together; a completed response ends uploading.

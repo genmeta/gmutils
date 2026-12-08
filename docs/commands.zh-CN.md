@@ -52,7 +52,7 @@ genmeta --version
 | `jade publish` | 上传项目对应的已构建包或指定 WAZ，不隐式构建 | 包内作者的开发者上传凭据，商店可达 |
 | `genmeta install` | 安装商店中已发布的 App 或 Lib 及其精确依赖 | 本地身份的 Pishoo 已运行并启用，商店可达 |
 | `genmeta update` | 从原发布者更新已安装的包 | 同上，且包已安装 |
-| `genmeta uninstall` | 卸载包，保留数据和依赖 | 本地身份的 Pishoo 已运行并启用 |
+| `genmeta uninstall` | 可原子卸载多个包或无外部依赖者的循环依赖组，保留数据 | 本地身份的 Pishoo 已运行并启用 |
 | `genmeta install --list` | 列出已安装的 App、Lib | 同上 |
 | `genmeta install --info` | 查看已安装包及其精确依赖 | 同上 |
 | `genmeta version` | 查看主程序版本 | 无 |
@@ -86,7 +86,7 @@ genmeta --version
 
 身份管理可以使用 `alice.smith` 或 `alice.smith.dhttp.net`。申请目标支持主身份 `alice.smith` 和一级子身份 `device.alice.smith`。
 
-DNS 查询名与身份参数有不同的展开规则：在 `nslookup` 和访问策略的联系人／组签发者名称中，只有显式的尾部 `~` 才展开为 `.dhttp.net`。
+DNS 查询名与身份参数有不同的展开规则：在 `nslookup` 和访问策略的联系人名称中，只有显式的尾部 `~` 才展开为 `.dhttp.net`。
 
 ```sh
 genmeta nslookup 'alice.smith~' h3          # 查询 alice.smith.dhttp.net
@@ -159,7 +159,7 @@ genmeta mount [--id NAME] LOCATION TARGET
 genmeta unmount [--id NAME] LOCATION TARGET [--yes]
 ```
 
-mount 不带位置和目标时列出挂载，否则添加或更新一条挂载。通过 GET/PATCH /std/sys/mount 访问运行中的身份服务。unmount 使用 DELETE /std/sys/mount?location=LOCATION&proxy_pass=TARGET，两个值都匹配才删除；需要 y/n 确认，脚本加 --yes。LOCATION 接受 / 前缀或精确匹配形式 `= /path`（需引号），TARGET 仅接受本机回环 HTTP/TCP 服务。挂载与监听独立；unmount 不停止监听。
+mount 不带位置和目标时列出挂载，否则添加或更新一条挂载。使用 GET /std/sys/mount/list 查询挂载，使用 PUT /std/sys/mount 添加或更新挂载。unmount 使用 DELETE /std/sys/mount?location=LOCATION&proxy_pass=TARGET，两个值都匹配才删除；需要 y/n 确认，脚本加 --yes。LOCATION 接受 / 前缀或精确匹配形式 `= /path`（需引号），TARGET 仅接受本机回环 HTTP/TCP 服务。挂载与监听独立；unmount 不停止监听。
 
 ```sh
 genmeta listen --id alice.smith all
@@ -196,7 +196,6 @@ genmeta access [选项] remove <PATH>...
 | GRANTEE | 含义 |
 | --- | --- |
 | `bob.jones.dhttp.net` 或 `'bob.jones~'` | 指定联系人；一般需先登记为联系人，身份自身除外 |
-| `'team@issuer.name~'` | 签发者名下的组 |
 | `'**'` | 有名身份 |
 | `'?'` | 匿名访问者 |
 | `'*?'` | 所有访问者 |
@@ -221,7 +220,11 @@ genmeta access --id alice.smith remove /api /admin
 - 普通 `list` 只列 API 前缀；`list --wide` 和路径 `list` 输出带表头的制表符分隔明细：`PATH`、`METHOD`、`EFFECT`、`GRANTEE`。
 - 批量删除会逐条调用 API，不是原子操作。管理请求仅使用 mDNS 和直接本地网络端点；本地服务应保持可达。
 
-查询全部规则用 `GET /std/acl/access`；指定路径的读取与写入用 `GET/POST /std/acl/access?api=PATH`；删除用 `DELETE /std/acl/allow?name=GRANTEE`，正文为 api/method。query 值由命令行编码，不再使用路径后缀。
+规则目录使用 `GET /std/acl/rule/list`，命令行按精确路径过滤。指定主体时用
+`list --grantee GRANTEE`，请求 `GET /std/acl/rule/{grantee}`。设置和删除分别使用
+`PUT` 和 `DELETE /std/acl/rule/{grantee}/{method}/{resource...}`。命令行逐段编码，根规则省略资源后缀。
+`genmeta access permission list` 读取权限目录。`genmeta access review` 支持 `list`、`get ID`、
+`decide ID allow|deny` 和 `remove ID`。裁决时可用 `--remember` 保存为规则。
 
 App 公开开关统一设置根路径 `/app/NAME` 的 GET、`*?` 规则，页面、静态资源和深链接的 GET/HEAD 共用它：
 
@@ -434,7 +437,7 @@ run 使用实际开发子名字的普通身份凭据，无需开发者证书、�
 
 依赖的可选 `path` 相对声明它的 `jade.toml` 解析，递归构建并监听，且核对 author/name/version；没有 `path` 的依赖从商店安装精确版本。`path` 不进入发布元数据。本地文件运行依据真实主人和文件权限授权，不按身份字符串前缀判断。
 
-数据使用开发身份的 `.volume/<name>` 或 `.volume/std/<name>`。Ctrl+C/SIGTERM 只清理仍属于本次 watcher 的代码，保留数据和后来发布者的替换目录；`--fresh` 显式归档旧数据。SIGKILL 等无法清理时需手动移除残留代码。
+Jade 构建本地依赖闭环后，通过一次 `pishoo dev-install --manifest` 批量登记。开发数据使用 `.volume/<name>` 或 `.volume/std/<name>`。Ctrl+C 或 SIGTERM 停止监听，已安装包和数据保留。`--fresh` 显式归档旧数据。
 
 ### build：构建未签名包
 
@@ -459,7 +462,7 @@ license = "Apache-2.0"
 
 Rust 后端自动从根目录的 `Cargo.toml`、`wasm/Cargo.toml` 或 `lib/Cargo.toml` 发现，多个 Rust 工程会报错。没有 Rust 源码时，使用根目录预编译的 `lib.wasm`；源码旁的旧产物不参与选择。安装 `wasm32-wasip2` 目标后，在 `wasm/src/lib.rs` 中直接使用 `wasip2` 实现 HTTP 入口和业务逻辑，修改路由时同步更新文件末尾的 `ROUTES` 元数据。Jade 调用 Cargo，并根据路由元数据生成和嵌入 OpenAPI，无需另写构建脚本，也无需 `[backend]` 或宿主能力用途声明。完整配置见 [Jade 参考](../jade/REFERENCE.md)。
 
-所有 Jade 命令均不接受 `--id`。run/build 使用相同身份规则：已配置 `package.author` 时使用该实际名字；否则选择 DHTTP 默认主名字的 dev 子名字，默认已经是开发子名字则原样使用。两者都没有时返回 `E_IDENTITY_REQUIRED`，不扫描本地凭据或使用硬编码兜底。默认 `dev.wang` 对应 `dev.dev.wang`。作者接受短名／全名，不自动添加或剥离 `dev.`。例如在 `[package]` 中设置 `author = "dev.alex.chen"`，即可固定作者和本地宿主。凭据使用 dhttp-home 的目录约定，支持 `DHTTP_HOME`。build 仅把作者写入 WAZ，不回写 jade.toml；run 不生成或修改正式 WAZ。访问者由客户端独立选择身份。
+所有 Jade 命令均不接受 `--id`。run/build 使用相同身份规则：已配置 `package.author` 时使用该实际名字；否则选择 DHTTP 默认主名字的 dev 子名字，默认已经是开发子名字则原样使用。两者都没有时返回 `E_IDENTITY_REQUIRED`，不扫描本地凭据或使用硬编码兜底。默认 `dev.wang` 对应 `dev.dev.wang`。作者接受短名／全名，不自动添加或剥离 `dev.`。例如在 `[package]` 中设置 `author = "dev.alex.chen"`，即可固定作者和本地宿主。凭据沿用 DHTTP 身份目录约定，支持 `DHTTP_HOME`。build 仅把作者写入 WAZ，不回写 jade.toml；run 不生成或修改正式 WAZ。访问者由客户端独立选择身份。
 
 包默认写入 `build/NAME-VERSION.waz`，Rust 编译缓存位于 `build/target/`，与前端的 `web/dist/` 或根目录 `dist/` 分开。内容收集会排除 `build/` 和旧版 `.jade/`；已有项目应将 `/build/` 加入 `.gitignore`。重复构建可以原子更新同包、同版本、同 owner 的有效产物；失败保留旧包。显式 `-o` 文件已存在时需加 `--overwrite`。
 
@@ -471,7 +474,9 @@ jade build ./hello -o ./hello.waz --overwrite
 
 ### publish：签名并发布已有构建
 
-`.waz` 使用标准 ZIP 格式（`application/zip`），包含 `manifest.json` 以及前后端产物，签名后还包含 `signature.json`。项目根目录的 `README.md`、`CHANGELOG.md` 存在时自动打包，缺少时跳过，无需在 `jade.toml` 中声明；这些文档也受包签名保护。旧 WEBC 发布包不再接受，需要重新构建，并先更新商店和宿主读取端。格式详见 [WAZ 规范](../jade/FORMAT.md)。
+`.waz` 使用 WAZ v2 的标准 ZIP 格式（`application/zip`）。`manifest.toml` 声明前后端产物和手册，
+发布时在清单末尾追加 `[signature]`。手册随包签名，README 和 CHANGELOG 的外链通过 `[docs]` 声明。
+旧格式的产物需从源码重新构建。格式详见 [WAZ 规范](../jade/FORMAT.md)。
 
 ```sh
 jade publish                    # 当前项目的 build/NAME-VERSION.waz
@@ -493,7 +498,7 @@ publish 从已有构建读取实际作者。未签名包使用该身份正常 `s
 ```sh
 genmeta install TARGET [--version MAJOR.MINOR.PATCH] [--id NAME]
 genmeta update TARGET [--version MAJOR.MINOR.PATCH] [--id NAME]
-genmeta uninstall TARGET [--id NAME]
+genmeta uninstall TARGET... [--id NAME]
 genmeta install --list [--verbose] [--id NAME]
 genmeta install --info TARGET [--id NAME]
 ```
@@ -640,7 +645,7 @@ jade build
 jade publish
 ```
 
-`jade run` 与 build 统一使用 `package.author` 或默认名字的 dev 子名字；默认已经是开发子名字则原样使用。两者都没有则提示配置身份，不使用任何固定兜底名字。运行期间修改根项目的作者需要重启 run，避免继续发布到旧身份。复用现有 Pishoo 进程，用普通身份凭据启用开发身份监听，不要求开发者证书或订阅。App、标准 Lib、普通 Lib 分别使用正常 `/app/<名称>/`、`/std/<名称>/...`、`/<名称>/...`，不再使用 `/dev` URL。依赖有 `path` 时，相对于声明的 `jade.toml` 递归构建并监听本地项目，核对 author/name/version；无 `path` 时从商店安装声明的精确版本。`path` 不写入发布包。本地构建完成后原子发布到开发身份 `dev/<名称>/`，包括 manifest.json、lib.wasm 和 app/；构建失败保留原文件，运行仅允许真实主人。数据使用开发身份的 `.volume/<名称>` 或 `.volume/std/<名称>`，与基础身份隔离；Ctrl+C/SIGTERM 仅清理本次发布的本地代码，不删除后来发布者的替换目录、商店依赖或数据。`--fresh` 显式归档旧开发数据。SIGKILL／断电后的残留文件需手动移除，不自动搬迁旧 `dev-data`。
+`jade run` 与 build 统一使用 `package.author` 或默认名字的 dev 子名字；默认已经是开发子名字则原样使用。两者都没有则提示配置身份，不使用任何固定兜底名字。运行期间修改根项目的作者需要重启 run，避免继续发布到旧身份。复用现有 Pishoo 进程，用普通身份凭据启用开发身份监听，不要求开发者证书或订阅。App、标准 Lib、普通 Lib 分别使用正常 `/app/<名称>/`、`/std/<名称>/...`、`/<名称>/...`，不再使用 `/dev` URL。依赖有 `path` 时，相对于声明的 `jade.toml` 递归构建并监听本地项目，核对 author/name/version；无 `path` 时从商店安装声明的精确版本。`path` 不写入发布包。本地依赖构建完成后，调用一次 `pishoo dev-install --manifest` 批量提交，由宿主更新 lib/、app/ 和安装登记。构建失败保留上一版。开发数据使用 `.volume/<名称>` 或 `.volume/std/<名称>`。Ctrl+C 或 SIGTERM 停止监听，已安装的本地包与商店依赖继续可用。`--fresh` 显式归档旧开发数据。
 
 `jade publish` 使用已有包作者对应的开发者凭据，缺少时交互引导准备；没有包时按配置作者或默认开发身份准备，两者都没有则报错。权益不足时确认年费及自动续费报价，复用 `identity apply` 的付款链接、二维码和等待进度；遵守账单过期时间，最长等待 15 分钟，服务端确认权益生效后继续；取消或超时后按服务端账单状态继续处理；首次申请的私钥和 CSR 仅保存在内存，重新执行会生成新请求；已有包时继续上传，没有包时提示显式 `jade build`、审阅后再次 publish。非交互和 JSON 模式只报告下一步，不启动交互设置或下单。一个主名字只绑定一个固定 dev 子名字，同一 dev 下证书／序列数量不限，多设备不重复购买年费。
 

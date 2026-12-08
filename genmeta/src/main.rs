@@ -82,10 +82,11 @@ enum PackageCommand {
         #[arg(long, value_name = "MAJOR.MINOR.PATCH")]
         version: Option<String>,
     },
-    /// Remove a package, retaining its data and dependencies
+    /// Uninstall one or more packages, retaining their data
     Uninstall {
-        /// Package short name or canonical publisher/name
-        target: String,
+        /// Package names or canonical author/name IDs
+        #[arg(required = true, num_args = 1..=100)]
+        targets: Vec<String>,
         /// Local identity hosting the packages (defaults to the configured identity)
         #[arg(short, long)]
         id: Option<String>,
@@ -178,9 +179,7 @@ async fn run(options: Options) -> Result<(), Error> {
                 id,
                 version,
             } => install::run("update", Some(target), id, version, false).await?,
-            PackageCommand::Uninstall { target, id } => {
-                install::run("remove", Some(target), id, None, false).await?
-            }
+            PackageCommand::Uninstall { targets, id } => install::uninstall(targets, id).await?,
         },
         Options::Server(command) => server::run(command).await?,
         Options::Nslookup(options) => genmeta_nslookup::run(options).await?,

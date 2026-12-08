@@ -1,6 +1,5 @@
 use std::{io::IsTerminal, path::Path};
 
-use dhttp_home::{DhttpHome, HomeScope};
 use snafu::{FromString, whatever};
 
 use super::{
@@ -15,6 +14,7 @@ use super::{
 use crate::{
     cert_server::{CertServer, CertificateDetail},
     cli::{Apply, Error, prompt::InquireResultExt},
+    home::{DhttpHome, HomeScope},
 };
 
 const APPLY_OPENING: &str = "Applying identity, generating ECC key pair locally, then requesting and deploying certificate.";
@@ -475,11 +475,13 @@ async fn attempt_apply_with_candidates<L: super::auth_plan::ExactIdentityLoader>
     }
 }
 
-fn certificate_action(resolved: &ResolvedApplyTarget) -> dhttp::log::cert::CertificateAction {
+fn certificate_action(
+    resolved: &ResolvedApplyTarget,
+) -> crate::cli::certificate_log::CertificateAction {
     if resolved.local.is_some() {
-        dhttp::log::cert::CertificateAction::Replace
+        crate::cli::certificate_log::CertificateAction::Replace
     } else {
-        dhttp::log::cert::CertificateAction::Apply
+        crate::cli::certificate_log::CertificateAction::Apply
     }
 }
 

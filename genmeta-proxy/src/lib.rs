@@ -4,10 +4,12 @@ use std::{
 };
 
 use clap::Parser;
-use ddns::DnsScheme;
-use dhttp_home as home;
-use dhttp_home::{DhttpHome, identity::IdentityProfile};
 use dhttp_identity::name::DhttpName as Name;
+use genmeta_identity::{
+    home,
+    home::{DhttpHome, IdentityProfile},
+    network::DnsScheme,
+};
 use http_body_util::BodyExt;
 use snafu::{IntoError, Report, ResultExt, Snafu};
 use tokio::{
@@ -16,7 +18,6 @@ use tokio::{
     task::JoinSet,
 };
 use tracing::Instrument;
-use tracing_subscriber::prelude::*;
 
 #[derive(Parser, Debug, Clone)]
 #[command(version, about)]
@@ -84,12 +85,12 @@ pub enum Error {
     #[snafu(display("failed to load explicit identity `{name}`"))]
     LoadExplicitIdentity {
         name: Name<'static>,
-        source: dhttp_home::identity::ssl::ResolveIdentityProfileError,
+        source: genmeta_identity::home::ssl::ResolveIdentityProfileError,
     },
 
     #[snafu(display("failed to load identity certificate and key"))]
     LoadIdentitySsl {
-        source: dhttp_home::identity::ssl::LoadIdentityError,
+        source: genmeta_identity::home::ssl::LoadIdentityError,
     },
 
     #[snafu(display("failed to build dhttp endpoint"))]
@@ -183,8 +184,8 @@ async fn handle_request(
     match route {
         route::Route::GenmetaPlainHttp { .. } => {
             let mut req = req;
-            let self_name = client.as_ref().map(dhttp::Endpoint::name);
-            match dhttp::expand_uri_with_base(self_name, req.uri().clone()) {
+            let self_name = client.as_ref().and_then(dhttp::Endpoint::name);
+            match dhttp::expand_uri(self_name, req.uri().clone()) {
                 Ok(uri) => *req.uri_mut() = uri,
                 Err(e) => {
                     let error = NormalizeUriSnafu.into_error(e);
@@ -239,36 +240,27 @@ async fn handle_request(
 }
 
 /// Initialize tracing subscriber, optionally writing to a log file.
-fn init_tracing(options: &Options) -> Result<tracing_appender::non_blocking::WorkerGuard, Error> {
-    let (writer, guard) = if let Some(ref log_path) = options.log
-        && !options.daemon
-    {
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(log_path)
-            .context(CreateLogFileSnafu {
-                path: log_path.clone(),
-            })?;
-        tracing_appender::non_blocking(file)
-    } else {
-        tracing_appender::non_blocking(std::io::stderr())
-    };
+fn init_tracing(options: &Options) -> Result<(), Error> {
     let use_ansi = (options.log.is_none() || options.daemon) && std::io::stderr().is_terminal();
-    tracing_subscriber::registry()
-        .with(
-            tracing_subscriber::fmt::layer()
-                .with_ansi(use_ansi)
-                .with_timer(tracing_subscriber::fmt::time::LocalTime::rfc_3339())
-                .with_writer(writer),
-        )
-        .with(if options.verb {
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(use_ansi)
+        .with_timer(tracing_subscriber::fmt::time::LocalTime::rfc_3339())
+        .with_max_level(if options.verb {
             tracing_subscriber::filter::LevelFilter::DEBUG
         } else {
             tracing_subscriber::filter::LevelFilter::OFF
-        })
-        .init();
-    Ok(guard)
+        });
+    if let Some(path) = options.log.as_ref().filter(|_| !options.daemon) {
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .context(CreateLogFileSnafu { path: path.clone() })?;
+        subscriber.with_writer(std::sync::Mutex::new(file)).init();
+    } else {
+        subscriber.with_writer(std::io::stderr).init();
+    }
+    Ok(())
 }
 
 /// Bind TCP listeners on the configured listen addresses.
@@ -329,16 +321,18 @@ async fn load_identity_profile(options: &Options) -> Result<Option<IdentityProfi
 }
 
 pub async fn run(options: Options) -> Result<(), Error> {
-    let _guard = init_tracing(&options)?;
+    init_tracing(&options)?;
 
     let identity_profile = load_identity_profile(&options).await?;
-    init_network(&options.dns, &options.binds)
+    genmeta_identity::network::init_with_interfaces(&options.dns, &options.binds)
         .await
         .context(BuildEndpointSnafu)?;
     let (client_updates, client) = watch::channel(match &identity_profile {
         Some(profile) => Some(
-            dhttp::Endpoint::load_from_with_ocsp(profile.path())
+            genmeta_identity::endpoint::load_with_ocsp(profile.path())
                 .await
+                .map_err(std::io::Error::other)
+                .map_err(dhttp::Error::from)
                 .context(BuildEndpointSnafu)?,
         ),
         None => None,
@@ -460,40 +454,6 @@ pub mod h3_forward;
 mod ocsp;
 pub mod route;
 pub mod tunnel;
-
-async fn init_network(schemes: &[ddns::DnsScheme], binds: &[String]) -> dhttp::Result<()> {
-    if binds.iter().any(|bind| bind != "*") {
-        return Err(dhttp::Error::InvalidRequest {
-            message: "the process-wide DHTTP network currently requires --interface '*'".into(),
-        });
-    }
-    let mdns = ddns::install_resolvers(schemes)?;
-    let network = dhttp::DhttpNetwork::init().await?;
-    if let Some(mdns) = mdns {
-        static MAINTENANCE: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
-        MAINTENANCE
-            .get_or_try_init(|| async {
-                mdns.maintain(std::time::Duration::from_secs(1), move || {
-                    Ok(network
-                        .active_bindings()
-                        .map_err(std::io::Error::other)?
-                        .into_iter()
-                        .filter(|binding| {
-                            dhttp::resolve::EndpointAddr::direct(binding.address).scope()
-                                == Some(dhttp::Scope::Internal)
-                        })
-                        .map(|binding| {
-                            ddns::mdns::MdnsBinding::new(binding.device, binding.address.ip())
-                        })
-                        .collect())
-                })
-                .await?;
-                Ok::<(), std::io::Error>(())
-            })
-            .await?;
-    }
-    Ok(())
-}
 
 #[cfg(test)]
 #[path = "../tests/unit/lib.rs"]

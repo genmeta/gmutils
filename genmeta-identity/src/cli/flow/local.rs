@@ -1,13 +1,12 @@
 use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 
-use dhttp_home::DhttpHome;
 use dhttp_identity::{identity::extract_dhttp_subject_key_identifier, name::DhttpName};
 use futures::TryStreamExt;
 use rustls::pki_types::{CertificateDer, UnixTime};
 use tokio::fs;
 
 use super::target::{IdentityLevel, IdentityTarget};
-use crate::cli::Error;
+use crate::{cli::Error, home::DhttpHome};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LocalIdentityMaterialState {
@@ -252,7 +251,7 @@ pub(crate) async fn load_inventory(
         .await
     {
         Ok(names) => names,
-        Err(dhttp_home::identity::ssl::ListIdentityProfilesError::ReadDir { source, .. })
+        Err(crate::home::ssl::ListIdentityProfilesError::ReadDir { source, .. })
             if source.kind() == std::io::ErrorKind::NotFound =>
         {
             return Ok(LocalInventory { groups: Vec::new() });
@@ -281,7 +280,7 @@ pub(crate) async fn try_load_summary_exact(
     match load_summary_exact(dhttp_home, name, default_name).await {
         Ok(summary) => Ok(Some(summary)),
         Err(Error::ResolveIdentityProfile {
-            source: dhttp_home::identity::ssl::ResolveIdentityProfileError::ExactNotFound { .. },
+            source: crate::home::ssl::ResolveIdentityProfileError::ExactNotFound { .. },
         }) => Ok(None),
         Err(error) => Err(error),
     }
@@ -332,10 +331,8 @@ pub(crate) fn now_unix_timestamp() -> i64 {
         .as_secs() as i64
 }
 
-async fn assess_profile(
-    profile: &dhttp_home::identity::IdentityProfile,
-) -> LocalIdentityAssessment {
-    let certs = match profile.load_certs().await {
+async fn assess_profile(profile: &crate::home::IdentityProfile) -> LocalIdentityAssessment {
+    let certs = match profile.load_certificates().await {
         Ok(certs) => certs,
         Err(error) => {
             return LocalIdentityAssessment {
@@ -351,13 +348,9 @@ async fn assess_profile(
         }
     };
 
-    let cert_pem = fs::read(
-        profile
-            .ssl_dir()
-            .join(dhttp_home::identity::ssl::CERT_FILE_NAME),
-    )
-    .await
-    .ok();
+    let cert_pem = fs::read(profile.ssl_dir().join(crate::home::ssl::CERT_FILE_NAME))
+        .await
+        .ok();
     let mut assessment = LocalIdentityAssessment {
         certificate: LocalIdentityMaterialState::Present,
         private_key: LocalIdentityMaterialState::Present,
@@ -369,7 +362,7 @@ async fn assess_profile(
         expires_at: None,
     };
 
-    match profile.load_key().await {
+    match profile.load_private_key().await {
         Ok(key) => {
             if let Some(cert_pem) = cert_pem.as_deref() {
                 match crate::local_identity::private_key_matches_certificate(
@@ -477,30 +470,19 @@ pub(crate) async fn assess_profile_exact(
     Ok(assess_profile(&profile).await)
 }
 
-fn certificate_state_from_error(
-    error: &dhttp_home::identity::ssl::LoadCertsError,
-) -> LocalIdentityMaterialState {
-    match error {
-        dhttp_home::identity::ssl::LoadCertsError::Read { source, .. }
-            if source.kind() == std::io::ErrorKind::NotFound =>
-        {
-            LocalIdentityMaterialState::Missing("certificate missing")
-        }
-        _ => LocalIdentityMaterialState::Invalid("certificate is unreadable".to_string()),
+fn certificate_state_from_error(error: &std::io::Error) -> LocalIdentityMaterialState {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        LocalIdentityMaterialState::Missing("certificate missing")
+    } else {
+        LocalIdentityMaterialState::Invalid("certificate is unreadable".to_string())
     }
 }
 
-fn private_key_state_from_error(
-    error: &dhttp_home::identity::ssl::LoadKeyError,
-) -> LocalIdentityMaterialState {
-    match error {
-        dhttp_home::identity::ssl::LoadKeyError::Metadata { source, .. }
-        | dhttp_home::identity::ssl::LoadKeyError::Read { source, .. }
-            if source.kind() == std::io::ErrorKind::NotFound =>
-        {
-            LocalIdentityMaterialState::Missing("private key missing")
-        }
-        _ => LocalIdentityMaterialState::Invalid("private key is invalid".to_string()),
+fn private_key_state_from_error(error: &std::io::Error) -> LocalIdentityMaterialState {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        LocalIdentityMaterialState::Missing("private key missing")
+    } else {
+        LocalIdentityMaterialState::Invalid("private key is invalid".to_string())
     }
 }
 
@@ -519,7 +501,7 @@ fn certificate_chain_is_trusted(
     let Ok(verify_at) = u64::try_from(verify_at) else {
         return false;
     };
-    dhttp::trust::dhttp_client_cert_verifier(dhttp::trust::ClientIdentityPolicy::Required)
+    crate::endpoint::client_cert_verifier()
         .verify_client_cert(
             leaf,
             &certs[1..],

@@ -116,7 +116,7 @@ genmeta access --id alice.smith /std/comm/message allow bob.jones.dhttp.net --me
 genmeta access --id bob.jones /std/comm/message allow alice.smith.dhttp.net --method PUT
 ```
 
-实际能力及其接口以各自的 `GET /std/acl/permissions` 返回值为准。不要把安装成功、申请已排队、联系人批准或单向授权当作双向聊天已完成。
+实际能力及其接口以各自的 `GET /std/acl/permission/list` 返回值为准。不要把安装成功、申请已排队、联系人批准或单向授权当作双向聊天已完成。
 
 ## 5. 挂载与监听分别管理
 
@@ -132,6 +132,6 @@ genmeta unmount --id alice.smith /api http://127.0.0.1:8080/ --yes
 genmeta listen --id alice.smith off --yes
 ```
 
-mount 使用 GET/PATCH `/std/sys/mount`；unmount 使用 DELETE 并对 location/proxy_pass 两项做 URL 编码。监听不再混合保存挂载；关闭后用本机 listen 显式恢复。
+mount 分别用 `GET /std/sys/mount/list` 查询和 `PUT /std/sys/mount` 更新；unmount 使用 DELETE 并对 location/proxy_pass 两项做 URL 编码。监听不再混合保存挂载；关闭后用本机 listen 显式恢复。
 
 本文按 2026-10-21 的接口整理。命令示例不代表已执行真实联系人申请、线上安装或双向聊天验收；实际安装版本和权限以目标身份服务返回值为准。

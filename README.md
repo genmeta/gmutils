@@ -2,7 +2,7 @@
   <img src="https://media.dhttp.net/img/gmutils/gmutils.svg" width="900" alt="GMUTILS command-line tool family: identity, access, curl, nslookup, doctor, proxy, and discover">
 </p>
 <p align="center">
-  <a href="https://github.com/genmeta/gmutils/releases"><img src="https://img.shields.io/badge/version-0.9.2-1f6feb?style=flat-square" alt="Version 0.9.2"></a>
+  <a href="https://github.com/genmeta/gmutils/releases"><img src="https://img.shields.io/badge/version-0.9.2--preview.3-1f6feb?style=flat-square" alt="Version 0.9.2-preview.3"></a>
   <a href="https://doc.rust-lang.org/edition-guide/rust-2024/"><img src="https://img.shields.io/badge/Rust-2024-dea584?style=flat-square&amp;logo=rust&amp;logoColor=black" alt="Rust 2024 edition"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-00a51a?style=flat-square&amp;logo=apache&amp;logoColor=white" alt="Apache-2.0 license"></a>
   <a href="#install"><img src="https://img.shields.io/badge/Cargo-supported-dea584?style=flat-square&amp;logo=rust&amp;logoColor=black" alt="Cargo package supported"></a>
@@ -113,7 +113,7 @@ genmeta nslookup 'alice.smith~' h3
 genmeta nslookup example.com system
 ```
 
-Ordinary query names retain their namespace. Names are normalized through `dhttp-home`.
+Ordinary query names retain their namespace. The CLI normalizes DNS labels and expands identities ending in `~`.
 
 ### Install a published package
 
@@ -138,9 +138,10 @@ bare names against the installed catalog and preserve the registered publisher.
 The selected identity's Pishoo service must already be running and enabled.
 Local credentials use the current account’s identity home. Installation accepts only published store releases; local package files, URLs and anonymous installation are not supported.
 
-The CLI authenticates `store.dhttp.net`, pins an exact version, and sends one
-authenticated `POST /std/sys/pkg/install` request with JSON `{author, name, version}`
-to Pishoo. Pishoo verifies and installs the package and its exact package dependencies.
+The CLI authenticates `store.dhttp.net` and pins an exact version. It sends
+`{author, name, version}` to Pishoo with `POST /std/sys/package` for a first
+installation or `PUT /std/sys/package/{name}` to replace an installed version.
+Pishoo verifies and installs the package and its exact dependencies.
 Successful output is JSON on stdout; progress and diagnostics go to stderr.
 Package output abbreviates identities as `alice.smith~` and package IDs as
 `alice.smith~/workspace`; the legacy `std.dhttp.net` publisher appears as `std/workspace`.
@@ -160,7 +161,7 @@ Use `genmeta --help`, `genmeta identity --help`, and `genmeta doctor --help`
 for command groups. `--version` and `-V` are available for the launcher and
 these groups; the `version` subcommand is also supported.
 
-`genmeta listen --id NAME [internal|external|all|off]` queries or changes local listening. Omitting the mode reads existing configuration; explicit modes create missing configuration. `listen off` deletes the listen KV and leaves the identity stopped across restarts, preserving mounts. Stopping requires y/n confirmation; scripts use `--yes`. `genmeta mount [--id NAME] [PATH URL]` lists mounts or adds/updates one mount through `GET/PATCH /std/sys/mount`. `genmeta unmount [--id NAME] PATH URL [--yes]` uses `DELETE /std/sys/mount?location=PATH&proxy_pass=URL`, checking both values before deletion.
+`genmeta listen --id NAME [internal|external|all|off]` queries or changes local listening. Omitting the mode reads existing configuration; explicit modes create missing configuration. `listen off` deletes the listen KV and leaves the identity stopped across restarts, preserving mounts. Stopping requires y/n confirmation; scripts use `--yes`. `genmeta mount [--id NAME] [PATH URL]` lists mounts or adds/updates one mount through `GET /std/sys/mount/list` and `PUT /std/sys/mount`. `genmeta unmount [--id NAME] PATH URL [--yes]` uses `DELETE /std/sys/mount?location=PATH&proxy_pass=URL`, checking both values before deletion.
 
 A running Pishoo process automatically discovers and applies saved changes.
 Interactive identity application creates missing listening configuration only
@@ -207,10 +208,13 @@ genmeta access /api remove --all --method GET
 genmeta access remove /api
 ```
 
-Rules are listed through `GET /std/acl/access`, written through
-`POST /std/acl/access?api=PATH`, and deleted through
-`DELETE /std/acl/allow?name=GRANTEE` with the API and method in the JSON body.
-Path-specific reads use `GET /std/acl/access?api=PATH`; query values are URL encoded.
+The CLI reads rules from `GET /std/acl/rule/list` and filters for exact prefixes
+locally. Use `list --grantee GRANTEE` for `GET /std/acl/rule/{grantee}`. Rule
+writes and deletes use `PUT` and `DELETE /std/acl/rule/{grantee}/{method}/{resource...}`.
+The CLI percent-encodes each segment and omits the resource for the root rule.
+`genmeta access permission list` reads the host permission catalog.
+`genmeta access review` provides `list`, `get ID`, `decide ID allow|deny`
+and `remove ID`. Add `--remember` to a decision to save it as a rule.
 For App visibility, set GET on `/app/NAME` for `*?`; the host applies that root
 policy to App GET/HEAD resources and deep links.
 The CLI never opens or migrates the access database. Pishoo/daccess owns
@@ -221,7 +225,7 @@ Paths are literal API prefixes. Each `(API, method, grantee)` has one policy;
 setting it again updates the effect. Writes and explicit grantee removal
 default to method `*`; lists, `clear`, `remove --all` and global path removal
 include all methods unless `--method` is supplied. Grantees are registered
-contact names, `group@issuer`, `**` (named), `?` (anonymous), or `*?` (all).
+contact names, `**` (named), `?` (anonymous), or `*?` (all).
 Only a trailing `~` expands contact/issuer names to `.dhttp.net`; ordinary names
 keep their namespace. A named contact must already exist in daccess, except
 for the profile owner. API prefixes must begin with `/` and contain no query,
@@ -234,8 +238,7 @@ and path-specific `list` print tab-separated `PATH`, `METHOD`, `EFFECT`, and
 
 Access management uses only mDNS resolution and direct local network endpoints.
 DHTTP owns interface watching and exposes active IPv4 and IPv6 bindings.
-The CLI selects and registers resolver sources through DHTTP's `qresolve`
-interface, and passes binding snapshots to dyns to synchronize mDNS instances.
+The CLI selects and registers resolver sources through `qdns::NameService`, and passes binding snapshots to dyns to synchronize mDNS instances.
 Connection candidates are handled by the current DHTTP/QUIC runtime.
 It can operate without Internet access while the service remains locally
 reachable and its certificates and cached OCSP staples are valid. The DHTTP
@@ -246,14 +249,14 @@ request has a 30-second timeout, configurable with `--timeout`.
 
 ## Release dependencies and development builds
 
-The 0.9.2 release uses compatible crates.io versions for DHTTP, DNS, QUIC and
+The 0.9.1 release uses compatible crates.io versions for DHTTP, DNS, QUIC and
 daccess. The published TLS backend is `qrustls` 0.23.45. `Cargo.lock` records the
 resolved dependency versions. Publication order and lockfile preparation are
 listed in [RELEASING.md](RELEASING.md). Run Cargo outside directories containing
 ancestor path patches when preparing the release lockfile.
 
 CLI settings, identity profiles and recoverable certificate installation are
-maintained by dhttp-home. Online OCSP preparation is enabled explicitly when
+managed by `genmeta-identity`. Online OCSP preparation is enabled explicitly when
 loading an endpoint; ordinary DHTTP identity loading remains local-only.
 Each CLI uses DHTTP endpoints directly and selects its dyns resolver sources.
 
@@ -307,7 +310,7 @@ genmeta install --info message --id alice.smith
 genmeta uninstall alice.smith.dhttp.net/message --id alice.smith
 ```
 
-Package identity is `author/name`; all management operations act on the entire package. A `.waz` is a standard ZIP and may contain a backend, static pages, or both, with one version and signature. Root-level README.md and CHANGELOG.md are included when present. See the [WAZ format](jade/FORMAT.md); old WEBC release files must be rebuilt. `install --list`, `install --info` and `uninstall` query the selected identity's Pishoo service. Full package IDs must match the installed publisher; removal retains business data and dependencies.
+Package identity is `author/name`; all management operations act on the entire package. A `.waz` is a standard WAZ v2 ZIP and may contain a backend, static pages, or both, with one version and signature. Markdown manuals travel with the release and README and CHANGELOG links are declared in `[docs]`. See the [WAZ format](jade/FORMAT.md). `install --list`, `install --info` and `uninstall` query the selected identity's Pishoo service. Full package IDs must match the installed publisher. Pass multiple package names to uninstall them atomically. Selecting one member of a dependency cycle uninstalls the whole cycle if no other installed package depends on it. Uninstall retains business data.
 
 `install --list` prints a compact table with name, author and version. Add
 `--verbose` (`-v`) for readable package details, dependencies and APIs;

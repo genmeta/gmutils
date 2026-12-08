@@ -4,10 +4,11 @@ use std::{
     process::Stdio,
 };
 
-use dhttp_home::{DhttpHome, HomeScope};
 use dhttp_identity::name::DhttpName;
 use snafu::{ResultExt, Snafu};
 use tokio::{io::AsyncWriteExt, process::Command};
+
+use crate::home::{DhttpHome, HomeScope};
 
 const SCHEDULE: &str = "0 3 * * *";
 const MARKER_PREFIX: &str = "# genmeta-auto-renew";

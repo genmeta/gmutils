@@ -299,14 +299,10 @@ fn rust_source_embeds_existing_openapi_without_losing_schemas_or_failed_rebuilds
     let result: Value = serde_json::from_slice(&built.stdout).unwrap();
     let file = Path::new(result["result"]["file"].as_str().unwrap());
     let before = std::fs::read(file).unwrap();
-    let container = webc::Container::from_bytes_and_version(
-        archive::waz_convert(&before).unwrap().into(),
-        webc::Version::V3,
-    )
-    .unwrap();
-    let atom = container.get_atom("backend").unwrap();
+    let files = archive::waz_read(&before).unwrap();
+    let atom = archive::waz_backend(&files).unwrap();
     let documents = wasmparser::Parser::new(0)
-        .parse_all(&atom)
+        .parse_all(atom)
         .filter_map(|item| match item.unwrap() {
             wasmparser::Payload::CustomSection(section) if section.name() == "pishoo:openapi" => {
                 Some(serde_json::from_slice::<Value>(section.data()).unwrap())

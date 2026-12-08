@@ -7,14 +7,18 @@ use super::*;
 
 fn files() -> BTreeMap<String, Vec<u8>> {
     BTreeMap::from([
-        ("manifest.json".into(), serde_json::to_vec(&serde_json::json!({
-            "format":"waz/1", "package":{"author":"alice.dhttp.net","name":"demo","version":"1.0.0",
-                "title":"Demo","description":"Test","license":"MIT","release-notes":"Initial"},
-            "dependencies":[], "frontend":"public"
-        })).unwrap()),
-        ("public/index.html".into(), b"<h1>Hello</h1>".to_vec()),
-        ("README.md".into(), b"# Demo".to_vec()),
-        ("CHANGELOG.md".into(), b"# 1.0.0".to_vec()),
+        (
+            "manifest.toml".into(),
+            toml::to_string_pretty(&serde_json::json!({
+                "format":"waz/2", "package":{"author":"alice","name":"demo","version":"1.0.0",
+                    "title":"Demo","description":"Test","license":"MIT","release-notes":"Initial"},
+                "dependencies":[], "web":"web"
+            }))
+            .unwrap()
+            .into_bytes(),
+        ),
+        ("web/index.html".into(), b"<h1>Hello</h1>".to_vec()),
+        ("docs/manual.md".into(), b"# Demo".to_vec()),
     ])
 }
 
@@ -23,32 +27,28 @@ fn standard_zip_roundtrip_preserves_files_and_manifest() {
     let files = files();
     let bytes = waz_write(&files).unwrap();
     assert!(bytes.starts_with(b"PK\x03\x04"));
-    assert_eq!(waz_read(&bytes).unwrap(), files);
-    let container = webc::Container::from_bytes_and_version(
-        waz_convert(&bytes).unwrap().into(),
-        webc::Version::V3,
-    )
-    .unwrap();
-    let exported = waz_export(&container).unwrap();
-    assert_eq!(waz_manifest(&exported).unwrap()["format"], "waz/2");
-    assert_eq!(exported["web/index.html"], files["public/index.html"]);
-    assert_eq!(
-        container
-            .get_volume("metadata")
-            .unwrap()
-            .read_file("/README.md")
-            .unwrap()
-            .0
-            .as_ref(),
-        b"# Demo"
-    );
+    let decoded = waz_read(&bytes).unwrap();
+    assert_eq!(decoded, files);
+    let manifest = waz_manifest(&decoded).unwrap();
+    assert_eq!(manifest["format"], "waz/2");
+    assert_eq!(manifest["package"]["author"], "alice.dhttp.net");
+    waz_layout(&decoded, &manifest).unwrap();
     let mut changed = files.clone();
-    changed.insert("CHANGELOG.md".into(), b"# Changed".to_vec());
+    changed.insert("docs/manual.md".into(), b"# Changed".to_vec());
     assert_ne!(waz_payload(&changed).unwrap(), waz_payload(&files).unwrap());
-    changed = files.clone();
-    changed.insert("signature.json".into(), b"signature is separate".to_vec());
-    assert_eq!(waz_payload(&changed).unwrap(), waz_payload(&files).unwrap());
-    assert!(waz_read(b"\0webc003").is_err());
+}
+
+#[test]
+fn rejects_legacy_package_entries() {
+    let options = zip::write::SimpleFileOptions::default();
+    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    writer.start_file("manifest.json", options).unwrap();
+    writer.write_all(br#"{"format":"waz/1"}"#).unwrap();
+    assert!(waz_read(&writer.finish().unwrap().into_inner()).is_err());
+
+    let mut files = files();
+    files.insert("signature.json".into(), b"{}".to_vec());
+    assert!(waz_write(&files).is_err());
 }
 
 #[test]
@@ -56,30 +56,30 @@ fn zip_rejects_ambiguous_paths_symlinks_and_oversized_entries() {
     let options = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated);
     for name in [
-        "../README.md",
-        "/README.md",
-        "public/../index.html",
-        "public\\index.html",
-        "public/a/",
+        "../manual.md",
+        "/manual.md",
+        "web/../index.html",
+        "web\\index.html",
+        "web/a/",
         "unlisted.txt",
     ] {
         let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-        writer.start_file("manifest.json", options).unwrap();
-        writer.write_all(b"{}").unwrap();
+        writer.start_file("manifest.toml", options).unwrap();
+        writer.write_all(&files()["manifest.toml"]).unwrap();
         writer.start_file(name, options).unwrap();
         writer.write_all(b"content").unwrap();
         let bytes = writer.finish().unwrap().into_inner();
         assert!(waz_read(&bytes).is_err(), "{name}");
     }
     let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    writer.start_file("manifest.json", options).unwrap();
-    writer.write_all(b"{}").unwrap();
+    writer.start_file("manifest.toml", options).unwrap();
+    writer.write_all(&files()["manifest.toml"]).unwrap();
     writer
-        .add_symlink("README.md", "/etc/passwd", options)
+        .add_symlink("docs/topic.md", "/etc/passwd", options)
         .unwrap();
     assert!(waz_read(&writer.finish().unwrap().into_inner()).is_err());
     let mut files = files();
-    files.insert("README.md".into(), vec![0; 16 * 1024 * 1024 + 1]);
+    files.insert("docs/topic.md".into(), vec![0; 16 * 1024 * 1024 + 1]);
     assert!(waz_write(&files).is_err());
 }
 
@@ -96,8 +96,8 @@ fn zip_rejects_trailing_data_header_disagreement_and_missing_runtime() {
     changed[6] |= 1;
     assert!(waz_read(&changed).is_err());
     let mut files = files();
-    files.remove("public/index.html");
-    assert!(waz_convert(&waz_write(&files).unwrap()).is_err());
+    files.remove("web/index.html");
+    assert!(waz_layout(&files, &waz_manifest(&files).unwrap()).is_err());
 }
 
 #[test]
@@ -162,7 +162,7 @@ readme = "https://example.com/readme"
         .concat(),
     );
     assert_ne!(waz_payload(&changed).unwrap(), signed_payload);
-    assert_eq!(waz_signature(&files).unwrap()["signature"], "first");
+    assert_eq!(waz_signature(&files).unwrap()["value"], "first");
     for suffix in ["[extra]\nvalue = 1\n", "[package]\nname = 'forged'\n"] {
         let mut bytes = files["manifest.toml"].clone();
         bytes.extend_from_slice(suffix.as_bytes());
@@ -186,8 +186,6 @@ readme = "https://example.com/readme"
     assert!(waz_toml(dotted.as_bytes()).is_err());
     let duplicated = format!("{source}format = 'waz/2'\nformat = 'waz/2'\n");
     assert!(waz_toml(duplicated.as_bytes()).is_err());
-    files.insert("signature.json".into(), b"{}".to_vec());
-    assert!(waz_layout(&files, &waz_manifest(&files).unwrap()).is_err());
 }
 
 #[test]

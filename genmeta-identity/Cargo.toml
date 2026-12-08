@@ -1,7 +1,7 @@
 [package]
 name = "genmeta-identity"
 description = "managing identities for genmeta network"
-version = "0.5.2"
+version = "0.5.2-preview.1"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -13,9 +13,12 @@ categories = ["command-line-utilities", "cryptography"]
 exclude = ["tests/fixtures/**/*.key.pem"]
 
 [dependencies]
+der = "0.7"
+tempfile = "3"
+qdns.workspace = true
+toml = "1"
 http-body-util.workspace = true
 ddns.workspace = true
-dhttp-home = { workspace = true, features = ["manage"] }
 dhttp-identity.workspace = true
 clap = { workspace = true, optional = true }
 inquire = { workspace = true, optional = true }
@@ -39,7 +42,6 @@ snafu = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 http = { workspace = true }
-sea-orm = { workspace = true, features = ["sqlx-sqlite"] }
 tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
@@ -48,7 +50,7 @@ urlencoding = { workspace = true }
 whoami = { workspace = true, optional = true }
 x509-parser = { workspace = true }
 webpki = { package = "rustls-webpki", version = "=0.103.16", features = ["ring"] }
-sha2 = "0.10"
+sha2 = { version = "0.10", features = ["oid"] }
 
 [features]
 default = ["cli"]
@@ -66,5 +68,10 @@ nix = { workspace = true }
 libc = "0.2"
 
 [dev-dependencies]
-tempfile = "3"
+x509-parser = { workspace = true, features = ["verify"] }
+rusqlite = { version = "0.32.1", features = ["bundled"] }
 tokio = { workspace = true, features = ["test-util"] }
+
+[build-dependencies]
+rustls-pemfile = "2"
+x509-parser.workspace = true

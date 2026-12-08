@@ -1,3 +1,5 @@
+use http_body_util::BodyExt;
+
 use super::*;
 
 #[tokio::test]

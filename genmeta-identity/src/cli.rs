@@ -10,16 +10,6 @@ use std::io::IsTerminal;
 
 use clap::Parser;
 pub use developer::prepare_for_publish;
-use dhttp_home::{
-    DhttpHome, HomeScope, LoadDhttpHomeError,
-    identity::{
-        settings::{DhttpSettingsFile, LoadDhttpSettingsError, SaveDhttpSettingsError},
-        ssl::{
-            ListIdentityProfilesError, LoadCertsError, LoadIdentityError, LoadKeyError,
-            ResolveIdentityProfileError,
-        },
-    },
-};
 use dhttp_identity::name::DhttpName as Name;
 pub use flow::install::Error as InstallError;
 use indicatif::ProgressStyle;
@@ -36,6 +26,11 @@ use tracing_subscriber::{
 use crate::{
     DHTTP_CA_SERVICE,
     cert_server::{self, CertServer},
+    home::{
+        DhttpHome, HomeScope, LoadDhttpHomeError,
+        settings::{DhttpSettingsFile, LoadDhttpSettingsError, SaveDhttpSettingsError},
+        ssl::{ListIdentityProfilesError, LoadIdentityError, ResolveIdentityProfileError},
+    },
 };
 
 #[derive(Debug, Snafu)]
@@ -57,10 +52,6 @@ pub enum Error {
     ListIdentities { source: ListIdentityProfilesError },
     #[snafu(transparent)]
     ResolveIdentityProfile { source: ResolveIdentityProfileError },
-    #[snafu(transparent)]
-    LoadCert { source: LoadCertsError },
-    #[snafu(transparent)]
-    LoadKey { source: LoadKeyError },
     #[snafu(transparent)]
     LoadIdentity { source: LoadIdentityError },
     #[snafu(transparent)]

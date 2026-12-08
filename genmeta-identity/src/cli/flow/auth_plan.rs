@@ -1,13 +1,12 @@
 use std::{collections::VecDeque, path::PathBuf};
 
-use dhttp_home::DhttpHome;
 use dhttp_identity::name::DhttpName;
 
 use super::{
     local::{self, LocalIdentityStatus, LocalIdentitySummary},
     target::{IdentityLevel, IdentityTarget, RemoteTargetState},
 };
-use crate::cli::Error;
+use crate::{cli::Error, home::DhttpHome};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum AuthCandidateSpec {
@@ -94,9 +93,9 @@ impl ExactIdentityLoader for HomeExactIdentityLoader<'_> {
             .await
         {
             Ok(profile) => profile,
-            Err(dhttp_home::identity::ssl::ResolveIdentityProfileError::ExactNotFound {
-                ..
-            }) => return Ok(None),
+            Err(crate::home::ssl::ResolveIdentityProfileError::ExactNotFound { .. }) => {
+                return Ok(None);
+            }
             Err(error) => return Err(error.into()),
         };
         if let Err(error) = profile.load_identity().await {

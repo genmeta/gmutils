@@ -1,8 +1,10 @@
-use dhttp_home::DhttpHome;
 use dhttp_identity::name::DhttpName;
 use snafu::FromString;
 
-use crate::cli::{self, Error, prompt::InquireResultExt};
+use crate::{
+    cli::{self, Error, prompt::InquireResultExt},
+    home::DhttpHome,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DefaultSuggestion {
