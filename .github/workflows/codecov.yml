@@ -37,6 +37,8 @@ jobs:
           export DHTTP_ROOT_CA_PEM="$(cat genmeta-identity/tests/fixtures/code-signing/root.cert.pem)"
           cargo llvm-cov clean --workspace
           cargo llvm-cov --locked --all-features --workspace --no-report -- --test-threads=1
+          cargo llvm-cov --locked --all-features -p genmeta --bin genmeta --no-report -- install::tests::host_api_commands_authenticate_and_preserve_methods_bodies_and_errors --ignored --exact
+          cargo llvm-cov --locked --all-features -p jade --bin jade --no-report -- upload::tests::real_http3_publish_retry_dependencies_and_read_only_recovery --ignored --exact
       - name: Cover host configuration and identity activation
         env:
           PISHOO_BIN: ${{ github.workspace }}/.coverage-host/target/debug/pishoo

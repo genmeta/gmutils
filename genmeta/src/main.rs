@@ -153,7 +153,7 @@ async fn main() -> std::process::ExitCode {
 async fn run(options: Options) -> Result<(), Error> {
     match options {
         Options::Access(options) => genmeta_access::run(options).await?,
-        Options::Curl(options) => genmeta_curl::run(options).await?,
+        Options::Curl(options) => Box::pin(genmeta_curl::run(options)).await?,
         Options::Discover(options) => genmeta_discover::run(options).await,
         Options::Doctor { options } => genmeta_doctor::run(options).await?,
         Options::Identity(options) => genmeta_identity::run(options).await?,
