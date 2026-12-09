@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.3] - 2026-12-10
+
+- Bundle Jade 0.1.3.
+- Use the published DHTTP 0.8.0 and dyns 0.9.0 crates for scoped connection and resolver management.
+- Use the host package APIs for Jade development installs and expose the shared identity-home and OCSP behavior through the CLI.
+- Publish the updated Genmeta command crates with stable versions.
+
 ## [0.9.2-preview.4] - Unreleased
 
 - Bundle Jade 0.1.2-preview.4. Validate nested resource templates and the signed Group broadcast migration against its exact Message dependency before packaging.
