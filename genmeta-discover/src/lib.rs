@@ -137,8 +137,8 @@ pub async fn run(options: Options) {
             .answers
             .iter()
             .filter(|a| {
-                matches_domain(&a.name(), &options.domain)
-                    || matches_domain(&a.name(), with_suffix.as_str())
+                matches_domain(a.name(), &options.domain)
+                    || matches_domain(a.name(), with_suffix.as_str())
             })
             .fold(HashMap::new(), |mut map, record| {
                 map.entry(record.name().to_string())
