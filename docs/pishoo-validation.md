@@ -42,8 +42,8 @@ package or restoring one after a successful uninstall until the unified store
 protocol is available.
 
 Local tests additionally cover exact store release resolution, CLI syntax, signing
-and packaging, authenticated HTTP/3 installation and errors, unchanged-version
-checks, full-ID conditional uninstall and post-delete absence, plus publication
+and packaging, authenticated HTTP/3 installation and errors, host handling of same-version requests, full-ID
+conditional and batch uninstall, post-delete absence, plus publication
 retry/recovery through a loopback fixture. They do not publish packages to the
 online store. The real HTTP/3 tests own global trust roots and run separately:
 

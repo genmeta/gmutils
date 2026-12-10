@@ -614,7 +614,7 @@ async fn install_from_host(
             .clone();
     for dependency in dependencies {
         let operation = async {
-            let uri: http::Uri = format!("https://{host}/std/sys/package")
+            let uri: http::Uri = format!("https://{host}/std/sys/pkg/install")
                 .parse()
                 .map_err(|e| Error::new("E_HOST_UNAVAILABLE", e))?;
             let bytes =

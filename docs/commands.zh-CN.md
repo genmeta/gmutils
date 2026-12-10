@@ -505,7 +505,7 @@ genmeta install --info TARGET [--id NAME]
 
 | 命令 | 行为 |
 | --- | --- |
-| `install` | 未安装时安装，已安装时升级同作者的包，同版本保持不变；默认选择最新已发布版本，`--version` 可切换到精确版本（含旧版），由 Pishoo 安装精确依赖 |
+| `install` | 未安装时安装，已安装时沿用登记作者，同版本由 Pishoo 检查并按需修复；默认选择最新已发布版本，`--version` 可切换到精确版本（含旧版），由 Pishoo 安装精确依赖 |
 | `update` | 要求包已安装，保持原发布者，默认选择最新版本，也可显式指定版本 |
 | `uninstall` | 卸载包但保留数据与依赖；若被其他 App/Lib 依赖，服务端会阻止并报告依赖者 |
 | `list` | 查询所选身份服务上的已安装目录 |
@@ -537,7 +537,7 @@ genmeta uninstall hello --id alice.smith
 
 同名跨作者时，CLI 显示当前身份、已安装包和请求包，并给出携带该身份 `--id` 的卸载、安装命令，不再提示“指定完整 ID”。卸载保留数据和 ACL；CLI 不自动替换作者。包名不匹配的宿主响应作为查询错误处理，不建议卸载无关包。
 
-例如，首次执行 `install journal` 时，若商店只有 `dev.alice.smith.dhttp.net/journal`，就选择该作者；若存在多个作者的 `journal`，则列出候选完整 ID 并报歧义，不自动安装。已安装时始终沿用登记作者，不自动添加 `dev.` 或切换到其他作者。明确作者后，包详情解析失败提示包含选择的作者和精确版本（若有）。重复安装同版本时 stderr 显示 `Already installed`，stdout 仍返回包含 `unchanged: true` 的 JSON。
+例如，首次执行 `install journal` 时，若商店只有 `dev.alice.smith.dhttp.net/journal`，就选择该作者；若存在多个作者的 `journal`，则列出候选完整 ID 并报歧义，不自动安装。已安装时始终沿用登记作者，不自动添加 `dev.` 或切换到其他作者。明确作者后，包详情解析失败提示包含选择的作者和精确版本（若有）。安装或更新到同一版本时，Pishoo 会检查已安装的包及其依赖，复用健康的安装或重新安装加载失败的包。命令在收到并校验宿主回执后输出 JSON。
 
 安装包不会自动授予 API 访问权限。商店和 Pishoo 需支持当前 WAZ ZIP 包协议；卸载还要求 Pishoo 支持包详情响应中的 `Package-Id` 校验。
 
