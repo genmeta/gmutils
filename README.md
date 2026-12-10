@@ -124,9 +124,10 @@ genmeta install std.dhttp.net/message
 ```
 
 Installation defaults to the latest published package version and the configured
-default identity. It installs missing packages, upgrades an installed package from
-the same author, and leaves the same version unchanged. Use `--version` to select
-an exact published version, including an older version. `update` remains available
+default identity. It installs missing packages and changes versions using the
+registered author. Pishoo checks same-version requests and can repair failed
+packages or dependencies. Use `--version` to select an exact published version,
+including an older version. `update` remains available
 for packages that are already installed and preserves their registered author.
 Bare installation names preserve the installed author. For a first installation,
 the CLI searches all authors for an exact package-name match: one matching author
@@ -139,8 +140,8 @@ The selected identity's Pishoo service must already be running and enabled.
 Local credentials use the current account’s identity home. Installation accepts only published store releases; local package files, URLs and anonymous installation are not supported.
 
 The CLI authenticates `store.dhttp.net` and pins an exact version. It sends
-`{author, name, version}` to Pishoo with `POST /std/sys/package` for a first
-installation or `PUT /std/sys/package/{name}` to replace an installed version.
+`{author, name, version}` to Pishoo with `POST /std/sys/pkg/install` to install
+a package or replace its installed version.
 Pishoo verifies and installs the package and its exact dependencies.
 Successful output is JSON on stdout; progress and diagnostics go to stderr.
 Package output abbreviates identities as `alice.smith~` and package IDs as
@@ -317,10 +318,11 @@ Package identity is `author/name`; all management operations act on the entire p
 `install --info NAME` uses the same detail format. The global `--verb` flag
 continues to control debug logging independently.
 
-`install` installs missing packages, changes the version of a package from the
-same author, and leaves an identical installed version unchanged. `update`
-requires an installed package, stays with its current
-publisher, and selects the latest published version unless `--version` is given.
+`install` installs missing packages and changes versions using the registered
+author. Pishoo checks same-version installs and repairs failed packages or
+dependencies when needed. `update` requires an installed package, stays with its
+current publisher, and selects the latest published version unless `--version`
+is given.
 The CLI checks these conditions before using the existing store installation API;
 the preflight is not an atomic compare-and-swap with concurrent administrators.
 Exact dependency/publisher checks and per-package transactions remain on the host.

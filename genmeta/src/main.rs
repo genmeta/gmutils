@@ -48,7 +48,7 @@ enum PackageCommand {
     /// Install or upgrade a published package and its exact dependencies
     #[command(
         disable_version_flag = true,
-        after_help = "Bare package names keep the installed author, or select the unique matching package in the store for a first installation. If multiple authors publish the same name, specify AUTHOR/NAME. Installing an existing package changes its version; the same version is left unchanged."
+        after_help = "Bare package names keep the installed author, or select the unique matching package in the store for a first installation. If multiple authors publish the same name, specify AUTHOR/NAME. Pishoo checks the requested version and can repair failed packages or dependencies when installing the same version."
     )]
     Install {
         /// Package name or AUTHOR/NAME

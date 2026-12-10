@@ -334,7 +334,7 @@ async fn real_http3_installs_exact_dependencies_using_ordinary_identity_credenti
                     let dependency = dependency.clone();
                     async move {
                         assert_eq!(request.method(), http::Method::POST);
-                        assert_eq!(request.uri().path(), "/std/sys/package");
+                        assert_eq!(request.uri().path(), "/std/sys/pkg/install");
                         let handshake = request
                             .extensions()
                             .get::<dhttp::HandshakeSummary>()
