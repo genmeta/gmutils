@@ -336,7 +336,7 @@ genmeta-proxy --id alice.smith --daemon --log /tmp/genmeta-proxy.log
 genmeta nslookup [选项] <NAME> [SCHEMES]
 ```
 
-`SCHEMES` 是第二个位置参数，多个解析源用逗号分隔，默认 `mdns,h3`。常用值为 `mdns`（局域网）、`h3`（DDNS H3 解析）、`system`（系统 DNS）。
+`SCHEMES` 是第二个位置参数，多个解析源用逗号分隔，默认 `mdns,h3`。可选值为 `mdns`（局域网）、`h3`（DDNS H3 解析）、`system`（系统 DNS）。旧的 `http` 解析方式已停用。
 
 ```sh
 genmeta nslookup 'alice.smith~'

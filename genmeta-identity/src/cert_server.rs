@@ -622,12 +622,9 @@ impl CertServer {
     }
 
     async fn identity_endpoint_from_profile(profile_dir: &Path) -> Result<dhttp::Endpoint, Error> {
-        crate::network::init(&[
-            crate::network::DnsScheme::System,
-            crate::network::DnsScheme::H3,
-        ])
-        .await
-        .context(DhttpEndpointSnafu)?;
+        crate::network::init(dhttp::Scope::External.into())
+            .await
+            .context(DhttpEndpointSnafu)?;
         let endpoint = crate::endpoint::load_with_ocsp(profile_dir)
             .await
             .context(DhttpEndpointFromProfileSnafu)?;

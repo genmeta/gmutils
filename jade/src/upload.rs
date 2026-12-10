@@ -374,12 +374,9 @@ fn store_uri(path: &str) -> Result<Uri, Whatever> {
 }
 
 pub(crate) async fn init_network() -> Result<(), Whatever> {
-    genmeta_identity::network::init(&[
-        genmeta_identity::network::DnsScheme::Mdns,
-        genmeta_identity::network::DnsScheme::H3,
-    ])
-    .await
-    .whatever_context("Failed to initialize the DHTTP network")
+    genmeta_identity::network::init(dhttp::Scope::Internal | dhttp::Scope::External)
+        .await
+        .whatever_context("Failed to initialize the DHTTP network")
 }
 
 fn verify_store(response: &http::Response<dhttp::Body>) -> Result<(), Whatever> {

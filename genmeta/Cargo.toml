@@ -15,7 +15,6 @@ bytes.workspace = true
 qdns.workspace = true
 semver = "1"
 clap = { workspace = true }
-ddns = { workspace = true }
 dhttp = { workspace = true }
 http = { workspace = true }
 http-body-util = { workspace = true }

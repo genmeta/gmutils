@@ -13,7 +13,6 @@ categories = ["command-line-utilities", "network-programming"]
 [dependencies]
 genmeta-identity.workspace = true
 qprotocol.workspace = true
-ddns.workspace = true
 dhttp-identity.workspace = true
 clap = { workspace = true }
 futures = { workspace = true }

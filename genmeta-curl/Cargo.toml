@@ -17,7 +17,6 @@ genmeta-identity.workspace = true
 http-body-util.workspace = true
 futures.workspace = true
 tokio-util = { version = "0.7", features = ["io"] }
-ddns.workspace = true
 dhttp-identity.workspace = true
 async-compression = { workspace = true }
 bytes = { workspace = true }

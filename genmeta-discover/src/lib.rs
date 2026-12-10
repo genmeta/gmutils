@@ -43,6 +43,10 @@ fn domain_with_default_mdns_service(domain: &str) -> String {
     }
 }
 
+fn discovery_query() -> Packet {
+    Packet::query(DHTTP_MDNS_SERVICE_DOMAIN, 0)
+}
+
 fn init_tracing(verb: bool) {
     tracing_subscriber::fmt()
         .with_ansi(std::io::stderr().is_terminal())
@@ -59,7 +63,7 @@ fn init_tracing(verb: bool) {
 pub async fn run(options: Options) {
     init_tracing(options.verb);
 
-    let query = match Packet::query(DHTTP_MDNS_SERVICE_DOMAIN, 0).to_bytes() {
+    let query = match discovery_query().to_bytes() {
         Ok(query) => query,
         Err(error) => {
             eprintln!("Failed to encode mDNS discovery query: {error}");

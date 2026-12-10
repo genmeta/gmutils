@@ -413,12 +413,9 @@ async fn identity(home: &DhttpHome, id: Option<String>) -> Result<IdentityProfil
 }
 
 async fn init_network() -> Result<(), Whatever> {
-    genmeta_identity::network::init(&[
-        genmeta_identity::network::DnsScheme::Mdns,
-        genmeta_identity::network::DnsScheme::H3,
-    ])
-    .await
-    .whatever_context("Failed to initialize the DHTTP network")
+    genmeta_identity::network::init(dhttp::Scope::Internal | dhttp::Scope::External)
+        .await
+        .whatever_context("Failed to initialize the DHTTP network")
 }
 
 fn install_body(release: &Value) -> Value {

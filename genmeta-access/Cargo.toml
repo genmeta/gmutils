@@ -13,7 +13,6 @@ categories = ["command-line-utilities", "config"]
 [dependencies]
 bytes.workspace = true
 genmeta-identity.workspace = true
-ddns.workspace = true
 dhttp-identity.workspace = true
 clap = { workspace = true }
 dhttp.workspace = true
