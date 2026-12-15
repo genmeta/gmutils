@@ -518,3 +518,57 @@ fn different_local_apps_can_require_different_remote_versions() {
         ]
     );
 }
+
+#[test]
+fn local_ranges_preserve_bare_pins() {
+    for (actual, req, matches) in [
+        ("0.1.6", "0.1.5", false),
+        ("0.1.6", "=0.1.5", false),
+        ("0.1.5", "=0.1.5", true),
+        ("0.1.6", "^0.1.5", true),
+        ("0.2.0", "^0.1.5", false),
+        ("1.9.9", "^1.2.3", true),
+        ("2.0.0", "^1.2.3", false),
+        ("0.0.4", "^0.0.3", false),
+    ] {
+        assert_eq!(satisfies(actual, req), matches);
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn minimum_host_round_trips_in_waz_and_dev_install() {
+    let root = tempfile::tempdir().unwrap();
+    project(root.path());
+    let file = root.path().join("jade.toml");
+    let base = std::fs::read_to_string(&file).unwrap();
+    for invalid in [
+        "0.1",
+        "^1.0",
+        ">=0.9.4, <0.9.4",
+        "0.01.0",
+        "1.2.3-rc.1",
+        "1.2.3+test",
+        "",
+    ] {
+        std::fs::write(&file, format!("{base}pishoo-version='{invalid}'\n")).unwrap();
+        assert!(crate::project::read(root.path()).is_err(), "{invalid}");
+    }
+    for (index, requirement) in ["0.10.0", "=0.9.4", "^0.9.4", ">=0.9.4, <0.11.0"]
+        .into_iter()
+        .enumerate()
+    {
+        std::fs::write(&file, format!("{base}pishoo-version='{requirement}'\n")).unwrap();
+        let (_, files) = build(root.path(), "dev.test.sky.lee.dhttp.net")
+            .await
+            .unwrap();
+        let manifest = crate::archive::waz_manifest(&files).unwrap();
+        assert_eq!(manifest["package"]["pishoo-version"], requirement);
+        assert_eq!(
+            crate::package::manifest_identity(&manifest).unwrap()["pishoo_version"],
+            requirement
+        );
+        let staged = stage_package(root.path().join(format!("stage-{index}")), &files).unwrap();
+        assert_eq!(staged["pishoo_version"], requirement);
+    }
+}

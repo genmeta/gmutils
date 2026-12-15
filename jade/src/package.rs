@@ -71,6 +71,9 @@ pub(crate) fn manifest_identity(document: &Value) -> Result<Value, Whatever> {
     let author = text(package, "author")?;
     let name = text(package, "name")?;
     let mut result = json!({"id":format!("{author}/{name}"),"author":author,"name":name,"version":text(package, "version")?});
+    if let Some(floor) = package.get("pishoo-version") {
+        result["pishoo_version"] = floor.clone();
+    }
     if let Some(repository) = package.get("repository") {
         result["repository"] = repository.clone();
     }
@@ -249,19 +252,59 @@ fn verify_signature(bytes: &[u8], author: &str) -> Result<(), Whatever> {
     Ok(())
 }
 
+// Package versions and exact store URLs always use a stable triple.
+pub(super) fn valid_version(value: &str) -> bool {
+    semver::Version::parse(value)
+        .is_ok_and(|version| version.pre.is_empty() && version.build.is_empty())
+}
+
+// A bare host version is an inclusive minimum. Dependency pins follow a
+// different grammar. Keep the original manifest text for signature checks.
+pub(super) fn host_requirement(raw: &str) -> Option<(semver::Version, semver::VersionReq)> {
+    fn stable(text: &str) -> Option<semver::Version> {
+        let v = semver::Version::parse(text).ok()?;
+        (v.pre.is_empty() && v.build.is_empty()).then_some(v)
+    }
+    let (base, expression) = if let Some(range) = raw.strip_prefix(">=") {
+        if let Some((start, end)) = range.split_once(',') {
+            let lo = stable(start.trim_matches(' '))?;
+            let hi = stable(
+                end.trim_start_matches(' ')
+                    .strip_prefix('<')?
+                    .trim_start_matches(' '),
+            )?;
+            if lo >= hi {
+                return None;
+            }
+            let expr = format!(">={lo}, <{hi}");
+            (lo, expr)
+        } else {
+            let lo = stable(range.trim_start_matches(' '))?;
+            (lo.clone(), format!(">={lo}"))
+        }
+    } else if let Some(base) = raw.strip_prefix(['^', '=']) {
+        (stable(base)?, raw.to_owned())
+    } else {
+        (stable(raw)?, format!(">={raw}"))
+    };
+    Some((base, semver::VersionReq::parse(&expression).ok()?))
+}
+
+pub(super) fn dependency_requirement(raw: &str) -> Option<semver::VersionReq> {
+    let base = raw.strip_prefix(['=', '^']).unwrap_or(raw);
+    if !valid_version(base) {
+        return None;
+    }
+    let op = if raw.starts_with('^') { '^' } else { '=' };
+    semver::VersionReq::parse(&format!("{op}{base}")).ok()
+}
+
 pub(crate) fn version_path(metadata: &Value) -> Result<String, Whatever> {
     let author = text(metadata, "author")?;
     let normalized: DhttpName<'static> =
         author.parse().whatever_context("invalid package author")?;
     let name = text(metadata, "name")?;
     let version = text(metadata, "version")?;
-    let valid_version = version.split('.').count() == 3
-        && version.split('.').all(|part| {
-            !part.is_empty()
-                && (part == "0" || !part.starts_with('0'))
-                && part.bytes().all(|c| c.is_ascii_digit())
-                && part.parse::<u64>().is_ok()
-        });
     if normalized.as_full() != author
         || name.len() > 63
         || !name.split('/').all(|segment| {
@@ -273,7 +316,7 @@ pub(crate) fn version_path(metadata: &Value) -> Result<String, Whatever> {
                     .bytes()
                     .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
         })
-        || !valid_version
+        || !valid_version(version)
     {
         whatever!("invalid normalized package identity or exact version");
     }

@@ -80,6 +80,7 @@ pub(super) async fn run(path: PathBuf, fresh: bool, machine: bool) -> Result<Val
                     return Ok(None);
                 }
                 previous = Some(fingerprint.clone());
+                check_development_host(&locals).await?;
                 if installed_dependencies.as_ref() != Some(&remote) {
                     install_dependencies(&profile, &host, &remote).await?;
                     installed_dependencies = Some(remote);
@@ -192,6 +193,45 @@ async fn build(path: &Path, host: &str) -> Result<(String, BTreeMap<String, Vec<
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn check_development_host(locals: &BTreeMap<String, PathBuf>) -> Result<()> {
+    let mut requirements = Vec::new();
+    for path in locals.values() {
+        if let Some(raw) = crate::project::read_manifest(path)?
+            .1
+            .package
+            .pishoo_version
+        {
+            let (_, requirement) = crate::package::host_requirement(&raw).ok_or_else(|| {
+                Error::new("E_CONFIG_INVALID", "Invalid pishoo-version requirement")
+            })?;
+            requirements.push((raw, requirement));
+        }
+    }
+    if requirements.is_empty() {
+        return Ok(());
+    }
+    let output = tokio::process::Command::new(pishoo_executable())
+        .arg("--version")
+        .output()
+        .await
+        .map_err(|e| Error::new("E_HOST_UNAVAILABLE", e))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let actual = stdout
+        .trim()
+        .strip_prefix("pishoo ")
+        .filter(|raw| output.status.success() && crate::package::valid_version(raw))
+        .and_then(|raw| semver::Version::parse(raw).ok())
+        .ok_or_else(|| Error::new("E_HOST_UNAVAILABLE", "Could not verify Pishoo version"))?;
+    if let Some((raw, _)) = requirements.iter().find(|(_, rule)| !rule.matches(&actual)) {
+        return Err(Error::new(
+            "E_INSTALL_FAILED",
+            format!("Incompatible Pishoo version: requirement {raw}, found {actual}"),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn pishoo_executable() -> std::ffi::OsString {
     std::env::var_os("PISHOO_BIN").unwrap_or_else(|| "pishoo".into())
 }
@@ -240,14 +280,18 @@ fn stage_package(directory: PathBuf, files: &BTreeMap<String, Vec<u8>>) -> Resul
     } else {
         None
     };
-    Ok(json!({
+    let mut staged = json!({
         "name": manifest["package"]["name"],
         "author": manifest["package"]["author"],
         "version": manifest["package"]["version"],
         "wasm": wasm,
         "app": app,
         "dependencies": manifest["dependencies"],
-    }))
+    });
+    if let Some(floor) = manifest["package"].get("pishoo-version") {
+        staged["pishoo_version"] = floor.clone();
+    }
+    Ok(staged)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -424,6 +468,13 @@ fn private_directory(path: &Path, owner: &std::fs::Metadata) -> Result<std::fs::
     Ok(file)
 }
 
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
+fn satisfies(actual: &str, requirement: &str) -> bool {
+    crate::package::valid_version(actual)
+        && crate::package::dependency_requirement(requirement)
+            .is_some_and(|req| semver::Version::parse(actual).is_ok_and(|v| req.matches(&v)))
+}
+
 // Local paths resolve against the manifest that declares them, including nested dependencies.
 #[cfg(any(test, target_os = "linux", target_os = "macos"))]
 fn projects(root: &Path, host: &str) -> Result<(BTreeMap<String, PathBuf>, Vec<Value>)> {
@@ -468,7 +519,7 @@ fn projects(root: &Path, host: &str) -> Result<(BTreeMap<String, PathBuf>, Vec<V
                 let path = root.join(path);
                 let (_, local) = crate::project::read(&path)?;
                 if local.package.name != dependency.name
-                    || local.package.version != dependency.version
+                    || !satisfies(&local.package.version, &dependency.version)
                 {
                     return Err(Error::new(
                         "E_CONFIG_INVALID",
@@ -495,7 +546,7 @@ fn projects(root: &Path, host: &str) -> Result<(BTreeMap<String, PathBuf>, Vec<V
     for ((name, version), dependency) in remote {
         if let Some(path) = locals.get(&name) {
             let (_, project) = crate::project::read_manifest(path)?;
-            if project.package.version != version {
+            if !satisfies(&project.package.version, &version) {
                 return Err(Error::new(
                     "E_CONFIG_INVALID",
                     format!("Local dependency {name} does not match version {version}"),
@@ -612,13 +663,74 @@ async fn install_from_host(
             .map_err(|e| Error::new("E_IDENTITY_UNAVAILABLE", e))?
             .owner_hash()
             .clone();
-    for dependency in dependencies {
+    // Ranges are constraints, never install targets. Validate all of them
+    // before issuing an exact install, even when another local caller pins the Lib.
+    let ranges = dependencies
+        .iter()
+        .filter(|d| d["version"].as_str().is_some_and(|s| s.starts_with('^')))
+        .collect::<Vec<_>>();
+    if !ranges.is_empty() {
+        let list = async {
+            let uri = format!("https://{host}/std/sys/pkg/list")
+                .parse()
+                .map_err(|e| Error::new("E_HOST_UNAVAILABLE", e))?;
+            let response = endpoint
+                .get(uri)
+                .owner(owner.clone())
+                .await
+                .map_err(|e| Error::new("E_HOST_UNAVAILABLE", e))?;
+            let status = response.status();
+            let data = http_body_util::Limited::new(response.into_body(), 4 * 1024 * 1024)
+                .collect()
+                .await
+                .map_err(|e| Error::new("E_INSTALL_FAILED", e))?
+                .to_bytes();
+            if status != http::StatusCode::OK {
+                return Err(Error::new(
+                    "E_INSTALL_FAILED",
+                    format!(
+                        "Package list: HTTP {status}: {}",
+                        String::from_utf8_lossy(&data)
+                    ),
+                ));
+            }
+            serde_json::from_slice::<Vec<Value>>(&data)
+                .map_err(|e| Error::new("E_INSTALL_FAILED", e))
+        };
+        let installed = tokio::time::timeout(std::time::Duration::from_secs(30), list)
+            .await
+            .map_err(|e| Error::new("E_HOST_UNAVAILABLE", e))??;
+        for dep in ranges {
+            let expected = dep["version"].as_str().unwrap();
+            let matches = installed.iter().any(|row| {
+                row["name"] == dep["name"]
+                    && row["version"]
+                        .as_str()
+                        .is_some_and(|v| satisfies(v, expected))
+            });
+            if !matches {
+                return Err(Error::new(
+                    "E_INSTALL_FAILED",
+                    format!("Install a matching release before running: {dep}"),
+                ));
+            }
+        }
+    }
+    for item in dependencies {
+        let mut dependency = item.clone();
+        let version = item["version"].as_str().unwrap_or_default();
+        if version.starts_with('^') {
+            continue;
+        }
+        if let Some(exact) = version.strip_prefix('=') {
+            dependency["version"] = exact.into();
+        }
         let operation = async {
             let uri: http::Uri = format!("https://{host}/std/sys/pkg/install")
                 .parse()
                 .map_err(|e| Error::new("E_HOST_UNAVAILABLE", e))?;
             let bytes =
-                serde_json::to_vec(dependency).map_err(|e| Error::new("E_CONFIG_INVALID", e))?;
+                serde_json::to_vec(&dependency).map_err(|e| Error::new("E_CONFIG_INVALID", e))?;
             let (upload, receive) = endpoint
                 .post(uri)
                 .owner(owner.clone())

@@ -460,17 +460,6 @@ fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
         .ok_or_else(|| format!("missing or empty {key}").into())
 }
 
-fn valid_version(value: &str) -> bool {
-    let parts = value.split('.').collect::<Vec<_>>();
-    parts.len() == 3
-        && parts.iter().all(|p| {
-            !p.is_empty()
-                && p.bytes().all(|b| b.is_ascii_digit())
-                && p.parse::<u64>().is_ok()
-                && (p.len() == 1 || !p.starts_with('0'))
-        })
-}
-
 pub(super) fn valid_id(id: &str) -> bool {
     id.split_once('/').is_some_and(|(publisher, name)| {
         genmeta_identity::home::normalize_name(publisher).as_deref() == Some(publisher)
@@ -500,6 +489,7 @@ pub(crate) fn validate_metadata(manifest: &Value, has_backend: bool) -> Result<(
                     | "description"
                     | "license"
                     | "release-notes"
+                    | "pishoo-version"
                     | "repository"
             )
         })
@@ -516,7 +506,16 @@ pub(crate) fn validate_metadata(manifest: &Value, has_backend: bool) -> Result<(
     {
         return Err("package name conflicts with a host namespace".into());
     }
-    if !valid_version(text(package, "version")?) {
+    if let Some(minimum) = package.get("pishoo-version")
+        && (manifest["format"] != "waz/2"
+            || minimum
+                .as_str()
+                .and_then(crate::package::host_requirement)
+                .is_none())
+    {
+        return Err("invalid WAZ v2 pishoo-version requirement".into());
+    }
+    if !crate::package::valid_version(text(package, "version")?) {
         return Err("version must be MAJOR.MINOR.PATCH".into());
     }
     text(package, "description")?;
@@ -563,7 +562,11 @@ pub(crate) fn validate_metadata(manifest: &Value, has_backend: bool) -> Result<(
             .as_object()
             .is_none_or(|o| o.len() != 2 + usize::from(publisher.is_some()))
             || !valid_id(&format!("{}/{dep_name}", publisher.unwrap_or(author)))
-            || !valid_version(text(dep, "version")?)
+            || if manifest["format"] == "waz/2" {
+                crate::package::dependency_requirement(text(dep, "version")?).is_none()
+            } else {
+                !crate::package::valid_version(text(dep, "version")?)
+            }
             || !ids.insert(dep_name)
             || dep_name == name
         {
