@@ -31,6 +31,7 @@ pub(crate) struct Manifest {
 pub(crate) struct Package {
     pub name: String,
     pub version: String,
+    pub pishoo_version: Option<String>,
     pub description: String,
     pub license: String,
     pub author: Option<String>,
@@ -203,6 +204,9 @@ impl Manifest {
             "license": package.license,
             "release-notes": package.release_notes.clone().unwrap_or_else(|| format!("Release {}", package.version)),
         });
+        if let Some(version) = &package.pishoo_version {
+            metadata["pishoo-version"] = version.clone().into();
+        }
         if let Some(repository) = &package.repository {
             metadata["repository"] = repository.clone().into();
         }

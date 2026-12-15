@@ -27,6 +27,7 @@ ignore = "0.4"
 qtls = { workspace = true }
 rustix = { version = "1", features = ["fs"] }
 rustls = { workspace = true }
+semver = "1"
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = "0.10"

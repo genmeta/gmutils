@@ -564,6 +564,9 @@ fn release_metadata(
             whatever!("store release {key} differs from signed package");
         }
     }
+    if release.get("pishoo_version") != metadata.get("pishoo_version") {
+        whatever!("store host requirement differs from signed package");
+    }
     if release["author_owner_hash"] != owner {
         whatever!("store release author owner_hash mismatch");
     }

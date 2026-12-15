@@ -154,3 +154,61 @@ async fn new_standard_lib_builds_require_the_std_namespace() {
     assert_eq!(error.code, "E_CONFIG_INVALID");
     assert!(error.message.contains("std/"));
 }
+
+#[test]
+fn metadata_and_exact_lookup_require_the_same_stable_release() {
+    let original = serde_json::json!({
+        "package": {"author":"alice.dhttp.net","name":"docs","title":"Docs",
+            "description":"Docs","license":"MIT","release-notes":"Release","version":"1.0.0"},
+        "dependencies":[{"name":"notes","version":"1.0.0"}]
+    });
+    for (raw, expected) in [
+        ("0.0.0", true),
+        ("18446744073709551615.0.0", true),
+        ("18446744073709551616.0.0", false),
+        ("1.2.3+build", false),
+        ("1.2.3-rc.1", false),
+        ("01.2.3", false),
+        ("=1.2.3", false),
+        ("^1.2.3", false),
+        ("1.2", false),
+    ] {
+        let mut package = original.clone();
+        package["package"]["version"] = raw.into();
+        assert_eq!(validate_metadata(&package, true).is_ok(), expected, "{raw}");
+        assert_eq!(
+            crate::package::version_path(&package["package"]).is_ok(),
+            expected,
+            "{raw}"
+        );
+        let mut caller = original.clone();
+        caller["dependencies"][0]["version"] = raw.into();
+        assert_eq!(validate_metadata(&caller, true).is_ok(), expected, "{raw}");
+    }
+}
+
+#[test]
+fn dependency_constraints_do_not_change_the_release_identity() {
+    for (raw, valid) in [
+        ("0.1.5", true),
+        ("=0.1.5", true),
+        ("^0.1.5", true),
+        ("^1.2.3", true),
+        ("^1.2", false),
+        ("^01.2.3", false),
+        ("^1.2.3-beta", false),
+        ("^^1.2.3", false),
+    ] {
+        let mut manifest = serde_json::json!({
+            "format":"waz/2", "package":{"author":"alice.dhttp.net","name":"demo","version":"1.0.0",
+            "title":"Demo","description":"Demo","license":"MIT","release-notes":"Test"},
+            "dependencies":[{"name":"std/comm/group","version":raw}]
+        });
+        assert_eq!(validate_metadata(&manifest, true).is_ok(), valid, "{raw}");
+        manifest["package"]["version"] = raw.into();
+        assert_eq!(
+            crate::package::version_path(&manifest["package"]).is_ok(),
+            raw == "0.1.5"
+        );
+    }
+}

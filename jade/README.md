@@ -1,7 +1,8 @@
 # Jade
 
-Dependencies contain only an exact `name` and `version`; local Jade declarations
-may also set `path`, which is omitted from the release. The store resolves each
+WAZ v2 dependencies have a `name` and a `version` requirement. A bare triple
+or an equals sign pins one version. A caret permits compatible stable releases.
+Local Jade declarations may set `path`, which is omitted from the release. The store resolves each
 package name to its unique author. A name stays reserved after withdrawal.
 Cross-author name claims return `409 package_name_conflict`; every repeated
 version upload, including identical bytes, returns `409 package_version_conflict`.
@@ -147,7 +148,7 @@ jade create service --template api
 jade create hello --template fullstack  # Default
 ```
 
-`jade.toml` contains package metadata and optional exact runtime dependencies.
+`jade.toml` contains package metadata and optional runtime dependency requirements.
 Jade discovers frontend and Rust source directories automatically. Build output
 and Cargo's cache go under `build/`. English man-style manuals in `docs/` are included
 recursively, respecting project ignore rules. Configure external README and CHANGELOG

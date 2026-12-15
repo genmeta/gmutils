@@ -150,10 +150,25 @@ version = "0.3.4"
 ```
 
 Dependencies with `path` are built and watched locally, recursively. Paths resolve
-relative to their declaring `jade.toml`; local name/version must match.
-Dependencies without `path` are installed from the store at the exact declared
-version. Different remote versions can coexist. Dependency cycles and duplicate
-local project names fail explicitly. `path` is omitted from release metadata. Build and publish do not
+relative to their declaring `jade.toml`. A local project must have the declared
+name and a version that satisfies the requirement. WAZ v2 accepts a stable
+three-part version, optionally prefixed by `=` or `^`. Both `0.1.5` and `=0.1.5`
+pin that release. `^0.1.5` includes 0.1.5 through the final 0.1 patch and
+excludes 0.2.0. `^1.2.3` accepts stable versions from 1.2.3 up to but excluding 2.0.0.
+Package versions and store lookup URLs always use concrete triples.
+
+The optional `package.pishoo-version` constrains the host. A bare `0.9.4` or
+`>=0.9.4` keeps the inclusive minimum. Use `=0.9.4` for a pin, `^0.9.4` for
+compatible patches, or `>=0.9.4, <0.11.0` for an inclusive lower and exclusive
+upper bound. Each operand must be a stable triple. Omit the field when the
+package has no known requirement.
+Jade preserves this field in WAZ v2 and checks the development host before
+installing dependencies or archiving local data.
+
+For dependencies without `path`, Jade checks caret requirements against the
+host's installed packages before making exact install requests. Install a compatible
+release explicitly if one is missing. Duplicate local project names fail explicitly.
+`path` is omitted from release metadata. Build and publish do not
 recursively build dependencies. Local dependency source trees and nested Jade
 projects are excluded when collecting static frontend resources.
 
