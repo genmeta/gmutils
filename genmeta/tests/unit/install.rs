@@ -1084,6 +1084,11 @@ fn installation_requires_a_host_with_developer_author_and_migration_support() {
             headers.insert("pishoo-version", version.parse().unwrap());
         }
         assert!(require_install_host(&headers).is_err());
+        if let Some(version) = version {
+            headers.clear();
+            headers.insert(header::SERVER, format!("pishoo/{version}").parse().unwrap());
+            assert!(require_install_host(&headers).is_err());
+        }
     }
     for version in [
         "0.9.1",
@@ -1093,8 +1098,36 @@ fn installation_requires_a_host_with_developer_author_and_migration_support() {
         "1.0.0",
     ] {
         let mut headers = http::HeaderMap::new();
+        headers.insert(header::SERVER, format!("pishoo/{version}").parse().unwrap());
+        require_install_host(&headers).unwrap();
         headers.insert("pishoo-version", version.parse().unwrap());
         require_install_host(&headers).unwrap();
+        headers.remove(header::SERVER);
+        require_install_host(&headers).unwrap();
+    }
+}
+
+#[test]
+fn installation_rejects_ambiguous_host_versions() {
+    for server in [
+        "other/1.0.0",
+        "1.0.0",
+        "pishoo/0.9.4",
+        "pishoo/1.0.0, pishoo/1.0.0",
+    ] {
+        let mut headers = http::HeaderMap::new();
+        headers.insert(header::SERVER, server.parse().unwrap());
+        headers.insert("pishoo-version", "1.0.0".parse().unwrap());
+        assert!(require_install_host(&headers).is_err());
+    }
+    for (key, value) in [
+        (header::SERVER.as_str(), "pishoo/1.0.0"),
+        ("pishoo-version", "1.0.0"),
+    ] {
+        let mut headers = http::HeaderMap::new();
+        headers.append(key, value.parse().unwrap());
+        headers.append(key, value.parse().unwrap());
+        assert!(require_install_host(&headers).is_err());
     }
 }
 
