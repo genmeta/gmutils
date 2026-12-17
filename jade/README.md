@@ -1,7 +1,9 @@
 # Jade
 
-WAZ v2 dependencies have a `name` and a `version` requirement. A bare triple
-or an equals sign pins one version. A caret permits compatible stable releases.
+WAZ v2 dependencies and the optional host requirement use [Cargo version requirements](https://doc.rust-lang.org/cargo/reference/specifying-dependencies.html#version-requirement-syntax).
+A bare `1.2.3` has the same meaning as `^1.2.3`. Use `=1.2.3` for an exact pin.
+Commas require all comparisons to hold. Jade preserves the original requirement
+text in the signed manifest. Package versions remain concrete stable releases.
 Local Jade declarations may set `path`, which is omitted from the release. The store resolves each
 package name to its unique author. A name stays reserved after withdrawal.
 Cross-author name claims return `409 package_name_conflict`; every repeated

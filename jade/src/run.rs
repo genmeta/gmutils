@@ -219,8 +219,8 @@ async fn check_development_host(locals: &BTreeMap<String, PathBuf>) -> Result<()
     let actual = stdout
         .trim()
         .strip_prefix("pishoo ")
-        .filter(|raw| output.status.success() && crate::package::valid_version(raw))
-        .and_then(|raw| semver::Version::parse(raw).ok())
+        .filter(|_| output.status.success())
+        .and_then(jade_waz::version::release)
         .ok_or_else(|| Error::new("E_HOST_UNAVAILABLE", "Could not verify Pishoo version"))?;
     if let Some((raw, _)) = requirements.iter().find(|(_, rule)| !rule.matches(&actual)) {
         return Err(Error::new(
@@ -470,9 +470,7 @@ fn private_directory(path: &Path, owner: &std::fs::Metadata) -> Result<std::fs::
 
 #[cfg(any(test, target_os = "linux", target_os = "macos"))]
 fn satisfies(actual: &str, requirement: &str) -> bool {
-    crate::package::valid_version(actual)
-        && crate::package::dependency_requirement(requirement)
-            .is_some_and(|req| semver::Version::parse(actual).is_ok_and(|v| req.matches(&v)))
+    jade_waz::version::satisfies(actual, requirement)
 }
 
 // Local paths resolve against the manifest that declares them, including nested dependencies.
@@ -665,10 +663,26 @@ async fn install_from_host(
             .clone();
     // Ranges are constraints, never install targets. Validate all of them
     // before issuing an exact install, even when another local caller pins the Lib.
-    let ranges = dependencies
-        .iter()
-        .filter(|d| d["version"].as_str().is_some_and(|s| s.starts_with('^')))
-        .collect::<Vec<_>>();
+    let mut ranges = Vec::new();
+    let mut pins = Vec::new();
+    for item in dependencies {
+        use jade_waz::version::Requirement;
+        let raw = item["version"].as_str().unwrap_or_default();
+        match Requirement::dependency(raw) {
+            Some(Requirement::Exact(version)) => {
+                let mut target = item.clone();
+                target["version"] = version.to_string().into();
+                pins.push(target);
+            }
+            Some(Requirement::Range(_)) => ranges.push(item),
+            None => {
+                return Err(Error::new(
+                    "E_CONFIG_INVALID",
+                    "Invalid dependency requirement",
+                ));
+            }
+        }
+    }
     if !ranges.is_empty() {
         let list = async {
             let uri = format!("https://{host}/std/sys/pkg/list")
@@ -716,15 +730,7 @@ async fn install_from_host(
             }
         }
     }
-    for item in dependencies {
-        let mut dependency = item.clone();
-        let version = item["version"].as_str().unwrap_or_default();
-        if version.starts_with('^') {
-            continue;
-        }
-        if let Some(exact) = version.strip_prefix('=') {
-            dependency["version"] = exact.into();
-        }
+    for dependency in pins {
         let operation = async {
             let uri: http::Uri = format!("https://{host}/std/sys/pkg/install")
                 .parse()

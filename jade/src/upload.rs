@@ -1,7 +1,6 @@
 //! Single-package publication; the trusted store validates uploaded releases.
 use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use dhttp_identity::certificate::OwnerHash;
 use http::{HeaderValue, StatusCode, Uri, header};
 use http_body_util::BodyExt;
@@ -243,43 +242,22 @@ async fn prepare_project_identity(
 }
 
 fn sign_package(
-    mut files: BTreeMap<String, Vec<u8>>,
+    files: BTreeMap<String, Vec<u8>>,
     certificates: &[qtls::CertificateDer<'_>],
     signing_key: &std::sync::Arc<dyn rustls::sign::SigningKey>,
 ) -> std::result::Result<Vec<u8>, Box<dyn std::error::Error>> {
-    let digest = crate::archive::waz_payload(&files)
-        .map_err(|error| -> Box<dyn std::error::Error> { error })?;
-    let input = crate::package::signature_input(&digest)?;
-    let mut signature = None;
-    for scheme in [
-        qtls::SignatureScheme::RSA_PSS_SHA512,
-        qtls::SignatureScheme::ECDSA_NISTP256_SHA256,
-        qtls::SignatureScheme::ECDSA_NISTP384_SHA384,
-        qtls::SignatureScheme::ED25519,
-    ] {
-        if let Some(signer) = signing_key.choose_scheme(&[scheme]) {
-            signature = Some(signer.sign(&input)?);
-            break;
-        }
-    }
-    let manifest = files
-        .get_mut("manifest.toml")
-        .ok_or("missing manifest.toml")?;
-    if !manifest.ends_with(b"\n") {
-        return Err("unsigned manifest must end with a newline".into());
-    }
-    let signature = json!({"signature":{
-        "version":1,
-        "certificates":certificates.iter().map(|c|STANDARD.encode(c.as_ref())).collect::<Vec<_>>(),
-        "value":STANDARD.encode(signature.ok_or("unsupported signing key")?),
-    }});
-    manifest.extend_from_slice(toml::to_string_pretty(&signature)?.as_bytes());
-    let bytes = crate::archive::waz_write(&files)
-        .map_err(|error| -> Box<dyn std::error::Error> { error })?;
-    if crate::package::payload_digest(&bytes)? != digest {
-        return Err("final package content differs from signed payload".into());
-    }
-    Ok(bytes)
+    jade_waz::signing::sign_v2(files, certificates, |input| {
+        let signer = signing_key
+            .choose_scheme(&[
+                qtls::SignatureScheme::RSA_PSS_SHA512,
+                qtls::SignatureScheme::ECDSA_NISTP256_SHA256,
+                qtls::SignatureScheme::ECDSA_NISTP384_SHA384,
+                qtls::SignatureScheme::ED25519,
+            ])
+            .ok_or("unsupported signing key")?;
+        Ok(signer.sign(input)?)
+    })
+    .map_err(|err| -> Box<dyn std::error::Error> { err })
 }
 
 /// Resolve a project to its exact prebuilt release; source discovery and build

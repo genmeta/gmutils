@@ -13,6 +13,7 @@ categories = ["command-line-utilities", "cryptography"]
 exclude = ["tests/fixtures/**/*.key.pem"]
 
 [dependencies]
+jade-waz = { workspace = true, features = ["certificates"] }
 der = "0.7"
 tempfile = "3"
 qdns.workspace = true
@@ -49,7 +50,6 @@ time = { workspace = true }
 urlencoding = { workspace = true }
 whoami = { workspace = true, optional = true }
 x509-parser = { workspace = true }
-webpki = { package = "rustls-webpki", version = "=0.103.16", features = ["ring"] }
 sha2 = { version = "0.10", features = ["oid"] }
 
 [features]
@@ -68,6 +68,7 @@ nix = { workspace = true }
 libc = "0.2"
 
 [dev-dependencies]
+webpki = { package = "rustls-webpki", version = "=0.103.16", features = ["ring"] }
 x509-parser = { workspace = true, features = ["verify"] }
 rusqlite = { version = "0.32.1", features = ["bundled"] }
 tokio = { workspace = true, features = ["test-util"] }
