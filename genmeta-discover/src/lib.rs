@@ -114,10 +114,10 @@ pub async fn run(options: Options) {
                 tokio::select! {
                     _ = interval.tick() => { if let Err(error) = socket.send_to(&query, target).await { tracing::warn!(%error, "mDNS discovery query failed"); } }
                     received = socket.recv_from(&mut buffer) => {
-                        let (size, source) = match received { Ok(result) => result, Err(_) => break };
+                        let (size, _) = match received { Ok(result) => result, Err(_) => break };
                         if size > 9000 { continue; }
                         if let Ok((_, packet)) = be_packet(&buffer[..size])
-                            && !packet.answers.is_empty() && sender.send((source, packet)).await.is_err() { break; }
+                            && !packet.answers.is_empty() && sender.send(packet).await.is_err() { break; }
                     }
                 }
             }
@@ -136,7 +136,7 @@ pub async fn run(options: Options) {
 
     let mut domain_set = HashSet::new();
 
-    while let Some((_source, packet)) = receiver.recv().await {
+    while let Some(packet) = receiver.recv().await {
         let records: HashMap<_, HashSet<_>> = packet
             .answers
             .iter()
