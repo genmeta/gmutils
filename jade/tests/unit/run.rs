@@ -203,6 +203,13 @@ async fn local_dependencies_resolve_from_each_manifest_and_paths_stay_out_of_pac
             .replace("version='1.0.0'", "version='1.0.1'"),
     )
     .unwrap();
+    // Cargo's bare 1.0.0 permits 1.0.1. Only an explicit pin rejects the patch.
+    assert!(projects(&app, "dev.zero.ai.dhttp.net").is_ok());
+    let entry = app.join("jade.toml");
+    let pinned = std::fs::read_to_string(&entry)
+        .unwrap()
+        .replace("version='1.0.0'\npath=", "version='=1.0.0'\npath=");
+    std::fs::write(entry, pinned).unwrap();
     assert!(projects(&app, "dev.zero.ai.dhttp.net").is_err());
 }
 
@@ -323,6 +330,7 @@ async fn real_http3_installs_exact_dependencies_using_ordinary_identity_credenti
     );
     let incorrect = Arc::new(AtomicBool::new(false));
     let dependency = json!({"name":"message","version":"0.2.1"});
+    let pin = json!({"name":"message","version":"=0.2.1"});
     let listener = endpoint
         .listen(
             dhttp::Scope::Loopback.into(),
@@ -360,12 +368,12 @@ async fn real_http3_installs_exact_dependencies_using_ordinary_identity_credenti
         )
         .unwrap();
     assert!(!profile.path().join("code-signing").exists());
-    install_from_host(&endpoint, host, std::slice::from_ref(&dependency))
+    install_from_host(&endpoint, host, std::slice::from_ref(&pin))
         .await
         .unwrap();
     incorrect.store(true, Ordering::SeqCst);
     assert_eq!(
-        install_from_host(&endpoint, host, &[dependency])
+        install_from_host(&endpoint, host, &[pin])
             .await
             .unwrap_err()
             .code,
@@ -520,9 +528,9 @@ fn different_local_apps_can_require_different_remote_versions() {
 }
 
 #[test]
-fn local_ranges_preserve_bare_pins() {
+fn local_requirements_follow_cargo() {
     for (actual, req, matches) in [
-        ("0.1.6", "0.1.5", false),
+        ("0.1.6", "0.1.5", true),
         ("0.1.6", "=0.1.5", false),
         ("0.1.5", "=0.1.5", true),
         ("0.1.6", "^0.1.5", true),
@@ -543,12 +551,12 @@ async fn minimum_host_round_trips_in_waz_and_dev_install() {
     let file = root.path().join("jade.toml");
     let base = std::fs::read_to_string(&file).unwrap();
     for invalid in [
-        "0.1",
-        "^1.0",
+        "0.1 || 0.2",
+        "^^1.0",
         ">=0.9.4, <0.9.4",
         "0.01.0",
-        "1.2.3-rc.1",
-        "1.2.3+test",
+        "=1.2.3-rc.1",
+        "1.2.3+",
         "",
     ] {
         std::fs::write(&file, format!("{base}pishoo-version='{invalid}'\n")).unwrap();

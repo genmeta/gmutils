@@ -194,9 +194,9 @@ fn dependency_constraints_do_not_change_the_release_identity() {
         ("=0.1.5", true),
         ("^0.1.5", true),
         ("^1.2.3", true),
-        ("^1.2", false),
+        ("^1.2", true),
         ("^01.2.3", false),
-        ("^1.2.3-beta", false),
+        ("^1.2.3-beta", true),
         ("^^1.2.3", false),
     ] {
         let mut manifest = serde_json::json!({

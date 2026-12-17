@@ -478,24 +478,8 @@ pub(super) fn valid_id(id: &str) -> bool {
 
 pub(crate) fn validate_metadata(manifest: &Value, has_backend: bool) -> Result<()> {
     let package = &manifest["package"];
-    if package.as_object().is_none_or(|fields| {
-        fields.keys().any(|key| {
-            !matches!(
-                key.as_str(),
-                "author"
-                    | "name"
-                    | "version"
-                    | "title"
-                    | "description"
-                    | "license"
-                    | "release-notes"
-                    | "pishoo-version"
-                    | "repository"
-            )
-        })
-    }) {
-        return Err("unknown WAZ package field or missing package table".into());
-    }
+    jade_waz::archive::validate_manifest(manifest)
+        .map_err(|error| -> Box<dyn std::error::Error> { error })?;
     let author = text(package, "author")?;
     let name = text(package, "name")?;
     if author.contains('/') || !valid_id(&format!("{author}/{name}")) {
@@ -506,71 +490,18 @@ pub(crate) fn validate_metadata(manifest: &Value, has_backend: bool) -> Result<(
     {
         return Err("package name conflicts with a host namespace".into());
     }
-    if let Some(minimum) = package.get("pishoo-version")
-        && (manifest["format"] != "waz/2"
-            || minimum
-                .as_str()
-                .and_then(crate::package::host_requirement)
-                .is_none())
-    {
-        return Err("invalid WAZ v2 pishoo-version requirement".into());
-    }
-    if !crate::package::valid_version(text(package, "version")?) {
-        return Err("version must be MAJOR.MINOR.PATCH".into());
-    }
-    text(package, "description")?;
-    text(package, "license")?;
     if let Some(repository) = package.get("repository") {
-        let raw = repository
-            .as_str()
-            .filter(|s| !s.trim().is_empty())
-            .ok_or("repository must be a nonempty HTTPS URL")?;
-        let url = url::Url::parse(raw).map_err(|e| format!("invalid repository URL: {e}"))?;
-        if url.scheme() != "https"
-            || url.host_str().is_none()
-            || !raw
-                .get(..8)
-                .is_some_and(|s| s.eq_ignore_ascii_case("https://"))
-            || raw[8..]
-                .split(['/', '?', '#'])
-                .next()
-                .is_none_or(str::is_empty)
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || raw[8..]
-                .split(['/', '?', '#'])
-                .next()
-                .is_some_and(|s| s.contains('@'))
-            || raw.chars().any(char::is_whitespace)
-        {
-            return Err(
-                "repository must be an HTTPS URL with a host and without credentials".into(),
-            );
-        }
+        jade_waz::archive::validate_repository(repository)
+            .map_err(|error| -> Box<dyn std::error::Error> { error })?;
     }
-    text(package, "title")?;
-    text(package, "release-notes")?;
-    let deps = manifest["dependencies"]
+    for dep in manifest["dependencies"]
         .as_array()
-        .filter(|v| v.len() <= 100)
-        .ok_or("dependencies requires an explicit array with at most 100 packages")?;
-    let mut ids = HashSet::new();
-    for dep in deps {
+        .ok_or("missing dependencies")?
+    {
         let dep_name = text(dep, "name")?;
         let publisher = dep.get("author").map(|_| text(dep, "author")).transpose()?;
-        if dep
-            .as_object()
-            .is_none_or(|o| o.len() != 2 + usize::from(publisher.is_some()))
-            || !valid_id(&format!("{}/{dep_name}", publisher.unwrap_or(author)))
-            || if manifest["format"] == "waz/2" {
-                crate::package::dependency_requirement(text(dep, "version")?).is_none()
-            } else {
-                !crate::package::valid_version(text(dep, "version")?)
-            }
-            || !ids.insert(dep_name)
-            || dep_name == name
-        {
-            return Err("invalid, duplicate or self package dependency".into());
+        if !valid_id(&format!("{}/{dep_name}", publisher.unwrap_or(author))) {
+            return Err("invalid package dependency identity".into());
         }
     }
     Ok(())
