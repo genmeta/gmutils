@@ -1026,12 +1026,27 @@ fn host_error(bytes: &[u8]) -> String {
 #[path = "../tests/unit/install.rs"]
 mod tests;
 
+fn reported_host_version(headers: &http::HeaderMap) -> Option<&str> {
+    let mut servers = headers.get_all(header::SERVER).iter();
+    let mut legacy = headers.get_all("pishoo-version").iter();
+    let version = match (servers.next(), legacy.next()) {
+        (Some(server), old) => {
+            let version = server.to_str().ok()?.strip_prefix("pishoo/")?;
+            if old.is_some_and(|value| value != version) {
+                return None;
+            }
+            version
+        }
+        (None, Some(old)) => old.to_str().ok()?,
+        (None, None) => return None,
+    };
+    (servers.next().is_none() && legacy.next().is_none()).then_some(version)
+}
+
 fn require_install_host(headers: &http::HeaderMap) -> Result<(), Whatever> {
     let minimum = semver::Version::parse("0.9.1").expect("valid minimum Pishoo version");
-    let reported = headers
-        .get("pishoo-version")
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("unknown (missing Pishoo-Version)");
+    let reported = reported_host_version(headers)
+        .unwrap_or("unknown (missing or invalid Pishoo server version)");
     let version = semver::Version::parse(reported).ok();
     ensure_whatever!(
         version.is_some_and(|version| version >= minimum),
