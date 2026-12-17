@@ -1,9 +1,11 @@
 //! Process-wide DHTTP initialization shared by the CLI commands.
 use std::{fmt, io, str::FromStr, sync::Arc};
 
-use ddns::{DHTTP_MDNS_SERVICE_DOMAIN, DHTTP_NAME_SERVICE, H3Resolver, Mdns, MdnsBinding};
+use ddns::{
+    DHTTP_MDNS_SERVICE_DOMAIN, DHTTP_NAME_SERVICE, H3Resolver, Mdns, MdnsBinding, Resolver,
+};
 use dhttp::{Scope, Scopes};
-use qdns::{EndpointAddr, NameService, Service};
+use qdns::{EndpointAddr, NameService};
 use tokio::sync::OnceCell;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -52,24 +54,22 @@ async fn init_transport() -> dhttp::Result<()> {
 /// Keep the resolvers alive on the command's runtime, including across Jade
 /// watch rebuilds. Each scope adds its source at most once in the process.
 pub async fn init(scopes: Scopes) -> dhttp::Result<()> {
-    static INTERNAL: OnceCell<ddns::Resolver> = OnceCell::const_new();
-    static EXTERNAL: OnceCell<ddns::Resolver> = OnceCell::const_new();
-    static SYSTEM: OnceCell<ddns::Resolver> = OnceCell::const_new();
+    static INTERNAL: OnceCell<Resolver> = OnceCell::const_new();
+    static EXTERNAL: OnceCell<Resolver> = OnceCell::const_new();
+    static SYSTEM: OnceCell<Resolver> = OnceCell::const_new();
 
     init_transport().await?;
     for (scope, resolver) in [(Scope::Internal, &INTERNAL), (Scope::External, &EXTERNAL)] {
         if scopes.contains(scope) {
             resolver
-                .get_or_try_init(|| async {
-                    ddns::Resolver::new(scope.into()).map_err(io::Error::other)
-                })
+                .get_or_try_init(|| async { Resolver::new(scope.into()).map_err(io::Error::other) })
                 .await?;
         }
     }
     if !scopes.contains(Scope::Internal) && !scopes.contains(Scope::External) {
         SYSTEM
             .get_or_try_init(|| async {
-                ddns::Resolver::new(Scope::Loopback.into()).map_err(io::Error::other)
+                Resolver::new(Scope::Loopback.into()).map_err(io::Error::other)
             })
             .await?;
     }
@@ -93,19 +93,26 @@ pub async fn init_with_interfaces(schemes: &[DnsScheme], binds: &[String]) -> dh
     init_transport().await?;
     let selected = SELECTED
         .get_or_try_init(|| async {
-            let mut sources: Vec<Arc<dyn Service>> = Vec::with_capacity(schemes.len());
-            for scheme in &schemes {
-                sources.push(match scheme {
-                    DnsScheme::System => Arc::new(qdns::SystemDNS),
-                    DnsScheme::Mdns => Arc::new(start_mdns().await?),
-                    DnsScheme::H3 => Arc::new(
-                        H3Resolver::new(DHTTP_NAME_SERVICE.parse().map_err(io::Error::other)?)
-                            .map_err(io::Error::other)?,
-                    ),
-                });
+            // Validate the origin before starting a process-wide listener.
+            let h3 = if schemes.contains(&DnsScheme::H3) {
+                let origin = DHTTP_NAME_SERVICE.parse().map_err(io::Error::other)?;
+                Some(H3Resolver::new(origin).map_err(io::Error::other)?)
+            } else {
+                None
+            };
+            let mdns = if schemes.contains(&DnsScheme::Mdns) {
+                Some(start_mdns().await?)
+            } else {
+                None
+            };
+            if schemes.contains(&DnsScheme::System) {
+                NameService::add(Arc::new(qdns::SystemDNS));
             }
-            for source in sources {
-                NameService::add(source);
+            if let Some(mdns) = mdns {
+                NameService::add(Arc::new(mdns));
+            }
+            if let Some(h3) = h3 {
+                NameService::add(Arc::new(h3));
             }
             Ok::<_, dhttp::Error>(schemes.clone())
         })
