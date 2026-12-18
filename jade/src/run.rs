@@ -683,51 +683,59 @@ async fn install_from_host(
             }
         }
     }
-    if !ranges.is_empty() {
-        let list = async {
-            let uri = format!("https://{host}/std/sys/pkg/list")
-                .parse()
-                .map_err(|e| Error::new("E_HOST_UNAVAILABLE", e))?;
-            let response = endpoint
-                .get(uri)
-                .owner(owner.clone())
-                .await
-                .map_err(|e| Error::new("E_HOST_UNAVAILABLE", e))?;
-            let status = response.status();
-            let data = http_body_util::Limited::new(response.into_body(), 4 * 1024 * 1024)
-                .collect()
-                .await
-                .map_err(|e| Error::new("E_INSTALL_FAILED", e))?
-                .to_bytes();
-            if status != http::StatusCode::OK {
-                return Err(Error::new(
-                    "E_INSTALL_FAILED",
-                    format!(
-                        "Package list: HTTP {status}: {}",
-                        String::from_utf8_lossy(&data)
-                    ),
-                ));
-            }
-            serde_json::from_slice::<Vec<Value>>(&data)
-                .map_err(|e| Error::new("E_INSTALL_FAILED", e))
-        };
-        let installed = tokio::time::timeout(std::time::Duration::from_secs(30), list)
+    if dependencies.is_empty() {
+        return Ok(());
+    }
+    let list = async {
+        let uri = format!("https://{host}/std/sys/pkg/list")
+            .parse()
+            .map_err(|e| Error::new("E_HOST_UNAVAILABLE", e))?;
+        let response = endpoint
+            .get(uri)
+            .owner(owner.clone())
             .await
-            .map_err(|e| Error::new("E_HOST_UNAVAILABLE", e))??;
-        for dep in ranges {
-            let expected = dep["version"].as_str().unwrap();
-            let matches = installed.iter().any(|row| {
-                row["name"] == dep["name"]
-                    && row["version"]
-                        .as_str()
-                        .is_some_and(|v| satisfies(v, expected))
-            });
-            if !matches {
-                return Err(Error::new(
-                    "E_INSTALL_FAILED",
-                    format!("Install a matching release before running: {dep}"),
-                ));
-            }
+            .map_err(|e| Error::new("E_HOST_UNAVAILABLE", e))?;
+        let status = response.status();
+        let version = if status == http::StatusCode::OK {
+            genmeta_identity::management::HostVersion::from_list(response.headers())
+                .map_err(|e| Error::new("E_HOST_UNAVAILABLE", e))?
+        } else {
+            Default::default()
+        };
+        let data = http_body_util::Limited::new(response.into_body(), 4 * 1024 * 1024)
+            .collect()
+            .await
+            .map_err(|e| Error::new("E_INSTALL_FAILED", e))?
+            .to_bytes();
+        if status != http::StatusCode::OK {
+            return Err(Error::new(
+                "E_INSTALL_FAILED",
+                format!(
+                    "Package list: HTTP {status}: {}",
+                    String::from_utf8_lossy(&data)
+                ),
+            ));
+        }
+        let installed = serde_json::from_slice::<Vec<Value>>(&data)
+            .map_err(|e| Error::new("E_INSTALL_FAILED", e))?;
+        Ok((installed, version))
+    };
+    let (installed, version) = tokio::time::timeout(std::time::Duration::from_secs(30), list)
+        .await
+        .map_err(|e| Error::new("E_HOST_UNAVAILABLE", e))??;
+    for dep in ranges {
+        let expected = dep["version"].as_str().unwrap();
+        let matches = installed.iter().any(|row| {
+            row["name"] == dep["name"]
+                && row["version"]
+                    .as_str()
+                    .is_some_and(|v| satisfies(v, expected))
+        });
+        if !matches {
+            return Err(Error::new(
+                "E_INSTALL_FAILED",
+                format!("Install a matching release before running: {dep}"),
+            ));
         }
     }
     for dependency in pins {
@@ -737,9 +745,8 @@ async fn install_from_host(
                 .map_err(|e| Error::new("E_HOST_UNAVAILABLE", e))?;
             let bytes =
                 serde_json::to_vec(&dependency).map_err(|e| Error::new("E_CONFIG_INVALID", e))?;
-            let (upload, receive) = endpoint
-                .post(uri)
-                .owner(owner.clone())
+            let (upload, receive) = version
+                .apply(endpoint.post(uri).owner(owner.clone()))
                 .header(
                     http::header::CONTENT_TYPE,
                     http::HeaderValue::from_static("application/json"),
@@ -750,6 +757,14 @@ async fn install_from_host(
             let (_, response) =
                 tokio::try_join!(upload, receive).map_err(|e| Error::new("E_INSTALL_FAILED", e))?;
             let status = response.status();
+            if status == http::StatusCode::OK {
+                version.verify(response.headers()).map_err(|e| {
+                    Error::new(
+                        "E_INSTALL_FAILED",
+                        format!("{e}; installation outcome unknown"),
+                    )
+                })?;
+            }
             let bytes = http_body_util::Limited::new(response.into_body(), 1024 * 1024)
                 .collect()
                 .await

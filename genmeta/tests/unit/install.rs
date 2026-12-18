@@ -700,6 +700,11 @@ async fn host_api_commands_authenticate_and_preserve_methods_bodies_and_errors()
                         assert_eq!(peer.name(), "alice.dhttp.net");
                         let method = request.method().clone();
                         let path = request.uri().path_and_query().unwrap().to_string();
+                        if path == "/std/sys/pkg/list" {
+                            assert!(!request.headers().contains_key("accept-version"));
+                        } else {
+                            assert_eq!(request.headers()["accept-version"], "=0.9.5");
+                        }
                         if matches!(path.as_str(), "/std/sys/pkg/install" | "/std/sys/pkg") {
                             assert_eq!(request.headers()[header::CONTENT_TYPE], "application/json");
                         }
@@ -741,7 +746,7 @@ async fn host_api_commands_authenticate_and_preserve_methods_bodies_and_errors()
                         } {
                             assert_eq!(method, http::Method::GET);
                             let response = http::Response::builder()
-                                .header("package-id", id)
+                                .header("server","pishoo/0.9.5").header("package-id", id)
                                 .header(header::CONTENT_TYPE, "application/json")
                                 .body(http_body_util::Full::new(bytes::Bytes::from(
                                     serde_json::to_vec(&json!({"id":id,"version":"1.0.0"})).unwrap(),
@@ -778,6 +783,7 @@ async fn host_api_commands_authenticate_and_preserve_methods_bodies_and_errors()
                                                 .boxed_unsync();
                         let mut response = http::Response::builder()
                             .status(status)
+                            .header("server","pishoo/0.9.5")
                             .header("package-id", "alice.dhttp.net/demo");
                         if status != StatusCode::NO_CONTENT {
                             response = response.header(header::CONTENT_TYPE, "application/json");
@@ -794,11 +800,14 @@ async fn host_api_commands_authenticate_and_preserve_methods_bodies_and_errors()
             .unwrap()
             .owner_hash()
             .clone();
+    let (_, pin) = package_list(&endpoint, &owner).await.unwrap();
+    assert_eq!(pin.selector().unwrap(), "=0.9.5");
+    assert_eq!(requests.lock().unwrap().remove(0).1, "/std/sys/pkg/list");
     let app = release("alice.dhttp.net", "demo", "app", "1.0.0");
-    let result = install(&endpoint, &owner, &app).await.unwrap();
+    let result = install(&endpoint, &owner, &pin, &app).await.unwrap();
     assert!(result.get("kind").is_none());
     let lib = release("alice.dhttp.net", "broken", "lib", "1.0.0");
-    let error = install(&endpoint, &owner, &lib).await.unwrap_err();
+    let error = install(&endpoint, &owner, &pin, &lib).await.unwrap_err();
     assert!(report(error).contains("invalid signature"));
     assert_eq!(
         requests.lock().unwrap()[0],
@@ -812,6 +821,7 @@ async fn host_api_commands_authenticate_and_preserve_methods_bodies_and_errors()
         host_exchange(
             &endpoint,
             &owner,
+            &pin,
             http::Method::PUT,
             "/std/sys/mount",
             br#"{"location":"/api","proxy_pass":"127.0.0.1:8080"}"#.to_vec(),
@@ -825,6 +835,7 @@ async fn host_api_commands_authenticate_and_preserve_methods_bodies_and_errors()
     host_exchange(
         &endpoint,
         &owner,
+        &pin,
         http::Method::GET,
         "/std/sys/mount/list",
         Vec::new(),
@@ -837,6 +848,7 @@ async fn host_api_commands_authenticate_and_preserve_methods_bodies_and_errors()
         host_exchange(
             &endpoint,
             &owner,
+            &pin,
             http::Method::DELETE,
             unmount,
             Vec::new(),
@@ -860,7 +872,7 @@ async fn host_api_commands_authenticate_and_preserve_methods_bodies_and_errors()
         );
         assert_eq!(calls[4], (http::Method::DELETE, unmount.into(), Vec::new()));
     }
-    let saved = super::catalog(&endpoint, &owner, Some("alice.dhttp.net/demo"), true, false)
+    let saved = super::catalog(&endpoint, &owner, &pin, "alice.dhttp.net/demo", true, false)
         .await
         .unwrap()
         .unwrap();
@@ -868,7 +880,7 @@ async fn host_api_commands_authenticate_and_preserve_methods_bodies_and_errors()
         display::package_output(success(&saved, &app, endpoint.name().unwrap()).unwrap())["entry_url"],
         "https://alice~/app/demo/"
     );
-    let removed = display::package_output(remove(&endpoint, &owner, &saved).await.unwrap());
+    let removed = display::package_output(remove(&endpoint, &owner, &pin, &saved).await.unwrap());
     assert_eq!(removed["id"], "alice~/demo");
     assert_eq!(removed["identity"], "alice~");
     assert_eq!(removed["removed"], true);
@@ -877,7 +889,8 @@ async fn host_api_commands_authenticate_and_preserve_methods_bodies_and_errors()
         super::catalog(
             &endpoint,
             &owner,
-            Some("alice.dhttp.net/demo"),
+            &pin,
+            "alice.dhttp.net/demo",
             false,
             false
         )
@@ -885,14 +898,11 @@ async fn host_api_commands_authenticate_and_preserve_methods_bodies_and_errors()
         .unwrap()
         .is_none()
     );
-    let all = super::catalog(&endpoint, &owner, None, false, false)
-        .await
-        .unwrap()
-        .unwrap();
+    let (all, _) = package_list(&endpoint, &owner).await.unwrap();
     assert_eq!(all[0]["id"], "alice.dhttp.net/demo");
     let updated = release("alice.dhttp.net", "demo", "app", "1.1.0");
     assert_eq!(
-        install(&endpoint, &owner, &updated).await.unwrap()["version"],
+        install(&endpoint, &owner, &pin, &updated).await.unwrap()["version"],
         "1.1.0"
     );
     assert_eq!(
@@ -910,7 +920,7 @@ async fn host_api_commands_authenticate_and_preserve_methods_bodies_and_errors()
     ] {
         current["load_status"] = json!(root);
         current["dependencies"] = json!([{"name":"tools/two","load_status":dependency}]);
-        let receipt = install_selected(&endpoint, &owner, Some(&current), &app)
+        let receipt = install_selected(&endpoint, &owner, &pin, Some(&current), &app)
             .await
             .unwrap();
         assert_eq!(receipt["version"], "1.0.0");
@@ -918,7 +928,7 @@ async fn host_api_commands_authenticate_and_preserve_methods_bodies_and_errors()
     }
     assert_eq!(requests.lock().unwrap().len(), 13);
     let other = release("bob.dhttp.net", "demo", "app", "1.0.0");
-    let error = install_selected(&endpoint, &owner, Some(&current), &other)
+    let error = install_selected(&endpoint, &owner, &pin, Some(&current), &other)
         .await
         .unwrap_err();
     assert!(report(error).contains("Package name conflict"));
@@ -928,9 +938,9 @@ async fn host_api_commands_authenticate_and_preserve_methods_bodies_and_errors()
         .unwrap();
     {
         let calls = requests.lock().unwrap();
-        assert_eq!(calls.len(), 16);
-        assert_eq!(calls[15].0, http::Method::DELETE);
-        assert_eq!(calls[15].1, "/std/sys/pkg");
+        assert_eq!(calls.len(), 17);
+        assert_eq!(calls[16].0, http::Method::DELETE);
+        assert_eq!(calls[16].1, "/std/sys/pkg");
     }
     drop(listening);
 }
@@ -1213,4 +1223,45 @@ fn uninstall_uses_only_the_closed_component_of_the_selected_package() {
     items.push(fixture("workspace", &[message]));
     let error = removal_cycle(&items, &format!("{author}/{group}")).unwrap_err();
     assert!(report(error).contains("required by another installed package"));
+}
+
+#[test]
+fn management_pins_start_at_0_9_5_and_require_an_unambiguous_server() {
+    let mut headers = http::HeaderMap::new();
+    headers.insert("pishoo-version", "0.9.4".parse().unwrap());
+    assert!(
+        HostVersion::from_list(&headers)
+            .unwrap()
+            .selector()
+            .is_none()
+    );
+    headers.insert(header::SERVER, "pishoo/0.9.4".parse().unwrap());
+    assert!(
+        HostVersion::from_list(&headers)
+            .unwrap()
+            .selector()
+            .is_none()
+    );
+    headers.remove("pishoo-version");
+    for release in ["0.9.5", "0.9.10", "0.10.0", "1.0.0"] {
+        headers.insert(header::SERVER, format!("pishoo/{release}").parse().unwrap());
+        let pin = HostVersion::from_list(&headers).unwrap();
+        assert_eq!(
+            pin.selector().unwrap().to_str().unwrap(),
+            format!("={release}")
+        );
+        pin.verify(&headers).unwrap();
+        headers.insert(header::SERVER, "pishoo/0.9.4".parse().unwrap());
+        assert!(pin.verify(&headers).is_err());
+        headers.remove(header::SERVER);
+        assert!(pin.verify(&headers).is_err());
+    }
+    headers.insert(header::SERVER, "pishoo/0.9.5".parse().unwrap());
+    headers.insert("pishoo-version", "0.9.4".parse().unwrap());
+    assert!(HostVersion::from_list(&headers).is_err());
+    headers.remove("pishoo-version");
+    headers.append(header::SERVER, "pishoo/0.9.5".parse().unwrap());
+    assert!(HostVersion::from_list(&headers).is_err());
+    headers.insert(header::SERVER, "pishoo/0.9".parse().unwrap());
+    assert!(HostVersion::from_list(&headers).is_err());
 }

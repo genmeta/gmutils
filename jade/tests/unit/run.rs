@@ -341,7 +341,18 @@ async fn real_http3_installs_exact_dependencies_using_ordinary_identity_credenti
                     let incorrect = incorrect.clone();
                     let dependency = dependency.clone();
                     async move {
+                        if request.uri().path() == "/std/sys/pkg/list" {
+                            assert_eq!(request.method(), http::Method::GET);
+                            assert!(!request.headers().contains_key("accept-version"));
+                            let body = http_body_util::Full::new(bytes::Bytes::from_static(b"[]"))
+                                .boxed_unsync();
+                            return Ok(http::Response::builder()
+                                .header("server", "pishoo/0.9.5")
+                                .body(body)
+                                .unwrap());
+                        }
                         assert_eq!(request.method(), http::Method::POST);
+                        assert_eq!(request.headers()["accept-version"], "=0.9.5");
                         assert_eq!(request.uri().path(), "/std/sys/pkg/install");
                         let handshake = request
                             .extensions()
@@ -361,7 +372,12 @@ async fn real_http3_installs_exact_dependencies_using_ordinary_identity_credenti
                             serde_json::to_vec(&saved).unwrap(),
                         ))
                         .boxed_unsync();
-                        Ok::<_, dhttp::BoxError>(http::Response::new(body))
+                        Ok::<_, dhttp::BoxError>(
+                            http::Response::builder()
+                                .header("server", "pishoo/0.9.5")
+                                .body(body)
+                                .unwrap(),
+                        )
                     }
                 }
             }),
