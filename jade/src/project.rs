@@ -31,7 +31,9 @@ pub(crate) struct Manifest {
 pub(crate) struct Package {
     pub name: String,
     pub version: String,
+    #[serde(rename = "pishoo", alias = "pishoo-version")]
     pub pishoo_version: Option<String>,
+    pub compat: Option<String>,
     pub description: String,
     pub license: String,
     pub author: Option<String>,
@@ -89,6 +91,16 @@ pub(crate) fn read(path: &Path) -> Result<(PathBuf, Manifest)> {
                 .hint("Add index.html, public/index.html, a frontend package.json build script, or a Rust backend")
                 .context(json!({"file":path})),
         );
+    }
+    if let Some(req) = &manifest.package.compat
+        && (manifest.backend.is_none()
+            || req.len() > 256
+            || !jade_waz::version::satisfies(&manifest.package.version, req))
+    {
+        return Err(Error::new(
+            "E_CONFIG_INVALID",
+            "package.compat requires a Lib and must include its own version",
+        ));
     }
     let author = manifest
         .package

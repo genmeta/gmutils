@@ -1,6 +1,45 @@
 use super::*;
 
 #[test]
+fn package_compat_is_in_the_component_once() {
+    let mut wasm = b"\0asm\x0d\0\x01\0".to_vec();
+    embed_compat(&mut wasm, Some(">=0.3.8"), "0.3.9").unwrap();
+    assert!(wasm.ends_with(b"pishoo:db-lib-versions>=0.3.8"));
+    let original = wasm.clone();
+    embed_compat(&mut wasm, None, "0.3.9").unwrap();
+    embed_compat(&mut wasm, Some(">=0.3.8"), "0.3.9").unwrap();
+    assert_eq!(wasm, original);
+    assert!(embed_compat(&mut wasm, Some("^0.3.9"), "0.3.9").is_err());
+    wasm.extend_from_within(8..);
+    assert!(embed_compat(&mut wasm, None, "0.3.9").is_err());
+}
+
+#[test]
+fn jade_short_requirements_keep_the_waz_host_field() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let file = root.join("jade.toml");
+    let base = "[package]\nname='hello'\nversion='0.3.9'\ndescription='Test'\nlicense='MIT'\npishoo='>=0.9.5'\n";
+    std::fs::write(root.join("index.html"), "hello").unwrap();
+    std::fs::write(&file, format!("{base}compat='>=0.3.8'")).unwrap();
+    assert!(crate::project::read(root).is_err());
+    std::fs::write(root.join("lib.wasm"), []).unwrap();
+    let (_, config) = crate::project::read(root).unwrap();
+    assert_eq!(config.package.compat.as_deref(), Some(">=0.3.8"));
+    let doc = config.release_manifest("alice.dhttp.net");
+    assert_eq!(doc["package"]["pishoo-version"], ">=0.9.5");
+    assert!(doc["package"].get("compat").is_none());
+    for invalid in [
+        "compat='>=0.4.0'",
+        "compat='oops'",
+        "pishoo-version='0.9.5'",
+    ] {
+        std::fs::write(&file, format!("{base}{invalid}")).unwrap();
+        assert!(crate::project::read(root).is_err());
+    }
+}
+
+#[test]
 fn promotes_rust_command_sections_before_signing() {
     let program = b"\0asm\x0d\0\x01\0";
     let name = b"pishoo:command/sh";

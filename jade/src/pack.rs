@@ -164,11 +164,13 @@ pub(crate) async fn build_files(
         Some(frontend) => Some(crate::project::frontend(project, frontend).await?),
         None => None,
     };
-    let backend = match &config.backend {
+    let mut backend = match &config.backend {
         Some(backend) => crate::project::backend(project, backend, &config.package).await?,
         None => Vec::new(),
     };
     if !backend.is_empty() {
+        embed_compat(&mut backend, config.package.compat.as_deref(), version)
+            .map_err(|e| Error::new("E_ARTIFACT_INVALID", e))?;
         crate::project::validate_component(&backend, version, author)?;
     }
     let parent = output
@@ -269,6 +271,47 @@ pub(crate) async fn build_files(
     Ok(files)
 }
 
+// The same signed component is used by local runs and WAZ builds. Older
+// libraries may already have one declaration in a nested core module.
+fn embed_compat(backend: &mut Vec<u8>, declared: Option<&str>, version: &str) -> Result<()> {
+    const NAME: &str = "pishoo:db-lib-versions";
+    let mut found = false;
+    for payload in wasmparser::Parser::new(0).parse_all(backend) {
+        if let wasmparser::Payload::CustomSection(section) = payload?
+            && section.name() == NAME
+        {
+            let raw = std::str::from_utf8(section.data())?;
+            if found
+                || raw.len() > 256
+                || !jade_waz::version::satisfies(version, raw)
+                || declared.is_some_and(|expected| expected != raw)
+            {
+                return Err("duplicate, invalid or conflicting package.compat".into());
+            }
+            found = true;
+        }
+    }
+    if let Some(raw) = declared
+        && !found
+    {
+        if raw.len() > 256 || !jade_waz::version::satisfies(version, raw) {
+            return Err("package.compat excludes this Lib version".into());
+        }
+        append_section(backend, NAME.as_bytes(), raw.as_bytes());
+    }
+    Ok(())
+}
+
+fn append_section(component: &mut Vec<u8>, name: &[u8], content: &[u8]) {
+    let mut payload = Vec::new();
+    wasm_write_length(name.len(), &mut payload);
+    payload.extend_from_slice(name);
+    payload.extend_from_slice(content);
+    component.push(0);
+    wasm_write_length(payload.len(), component);
+    component.extend_from_slice(&payload);
+}
+
 pub(crate) fn embedded_openapi(mut backend: Vec<u8>, source: Option<&[u8]>) -> Result<Vec<u8>> {
     let mut commands = BTreeMap::new();
     let mut names = HashSet::new();
@@ -331,15 +374,8 @@ pub(crate) fn embedded_openapi(mut backend: Vec<u8>, source: Option<&[u8]>) -> R
     {
         return Err("OpenAPI must be a bounded 3.1.x document with paths".into());
     }
-    if embedded.is_none() {
-        let name = b"pishoo:openapi";
-        let mut payload = Vec::new();
-        wasm_write_length(name.len(), &mut payload);
-        payload.extend_from_slice(name);
-        payload.extend_from_slice(document);
-        backend.push(0);
-        wasm_write_length(payload.len(), &mut backend);
-        backend.extend_from_slice(&payload);
+    if let (None, Some(raw)) = (embedded, source) {
+        append_section(&mut backend, b"pishoo:openapi", raw);
     }
     if backend.len() > 64 * 1024 * 1024 {
         return Err("backend with embedded OpenAPI exceeds 64 MiB".into());
