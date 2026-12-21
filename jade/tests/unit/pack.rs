@@ -141,6 +141,7 @@ async fn static_resources_exclude_local_dependency_projects_and_nested_manifests
     let archive = crate::archive::waz_write(&files).unwrap();
     let packaged = crate::archive::waz_read(&archive).unwrap();
     assert_eq!(packaged["web/index.html"], b"application");
+    assert!(!packaged.contains_key("web/jade.toml"));
     assert_eq!(packaged["web/assets/style.css"], b"body {}");
     assert!(
         !packaged

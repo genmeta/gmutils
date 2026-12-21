@@ -510,16 +510,7 @@ fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
 pub(super) fn valid_id(id: &str) -> bool {
     id.split_once('/').is_some_and(|(publisher, name)| {
         genmeta_identity::home::normalize_name(publisher).as_deref() == Some(publisher)
-            && name.len() <= 63
-            && name.split('/').all(|segment| {
-                segment
-                    .as_bytes()
-                    .first()
-                    .is_some_and(u8::is_ascii_lowercase)
-                    && segment
-                        .bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-            })
+            && jade_waz::valid_package_name(name)
     })
 }
 

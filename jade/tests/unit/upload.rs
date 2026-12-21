@@ -4,6 +4,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 use super::*;
 use crate::{
+    loopback::{PeerResolver, endpoint},
     package::{bounded_read, manifest_identity, signature_envelope},
     test_credentials as credentials,
 };
@@ -302,51 +303,6 @@ async fn snapshot_is_bounded_and_survives_original_replacement() {
     }
 }
 
-#[derive(Debug)]
-struct PeerResolver(dhttp::resolve::EndpointAddr);
-impl std::fmt::Display for PeerResolver {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("upload loopback test peer")
-    }
-}
-impl dhttp::resolve::Publish for PeerResolver {
-    fn publish<'a>(
-        &'a self,
-        _: &mut dyn Iterator<Item = dhttp::resolve::EndpointAddr>,
-    ) -> dhttp::resolve::PublishFuture<'a> {
-        Box::pin(async { Ok(()) })
-    }
-}
-
-impl dhttp::resolve::Resolve for PeerResolver {
-    fn lookup<'a>(
-        &'a self,
-        name: &'a str,
-        _: &'a str,
-        _: Option<dhttp::resolve::Family>,
-    ) -> dhttp::resolve::ResolveFuture<'a> {
-        use futures::{FutureExt, StreamExt};
-        async move {
-            assert_eq!(name, STORE_NAME);
-            Ok(futures::stream::iter([(dhttp::resolve::Source::System, self.0)]).boxed())
-        }
-        .boxed()
-    }
-}
-
-async fn endpoint(root: &Path, directory: &str, name: &str) -> dhttp::Endpoint {
-    let profile = genmeta_identity::home::IdentityProfile::try_from(root.join(directory)).unwrap();
-    dhttp::Endpoint::from(
-        qbase::endpoint::Endpoint::new(
-            name,
-            profile.load_certificates().await.unwrap(),
-            profile.load_private_key().await.unwrap(),
-            profile.load_ocsp().await.unwrap(),
-        )
-        .unwrap(),
-    )
-}
-
 fn body(bytes: Vec<u8>) -> dhttp::Body {
     http_body_util::Full::new(bytes::Bytes::from(bytes))
         .map_err(Into::into)
@@ -394,6 +350,7 @@ async fn real_http3_publish_retry_dependencies_and_read_only_recovery() {
     .unwrap();
     dhttp::resolve::NameService::add(Arc::new(PeerResolver(
         dhttp::resolve::EndpointAddr::direct(peer.socket().address()),
+        STORE_NAME,
     )));
     let store = endpoint(root.path(), "store", STORE_NAME).await;
     let client = endpoint(root.path(), "alice", "alice.dhttp.net").await;

@@ -31,17 +31,18 @@ async fn deploy_builds_once_and_can_retry_the_original_waz() {
     assert_eq!(snapshot(path).await.unwrap_err().code, "E_PACKAGE_INVALID");
 }
 
+fn response(status: u16, value: &Value) -> http::Response<Vec<u8>> {
+    http::Response::builder()
+        .status(status)
+        .header("server", "pishoo/0.9.5")
+        .body(serde_json::to_vec(value).unwrap())
+        .unwrap()
+}
+
 #[test]
 fn only_an_exact_committed_deployment_is_success() {
     let expected =
         json!({"id":"alex.chen.dhttp.net/hello","version":"1.0.0","package_sha256":"a".repeat(64)});
-    let response = |status: u16, value: &Value| {
-        http::Response::builder()
-            .status(status)
-            .header("server", "pishoo/0.9.5")
-            .body(serde_json::to_vec(value).unwrap())
-            .unwrap()
-    };
     confirm(&response(200, &expected), &expected).unwrap();
     for field in ["id", "version", "package_sha256"] {
         let mut changed = expected.clone();
@@ -171,17 +172,13 @@ async fn project_batches_recursive_local_builds_once_and_preserves_store_edges()
         assert!(deps.iter().all(|dep| dep.get("path").is_none()));
         assert!(deps.contains(&json!({"name":"published","version":"=2.0.0"})));
     }
-    let receipt = |body: &Value| {
-        http::Response::builder()
-            .header("server", "pishoo/0.9.5")
-            .body(serde_json::to_vec(body).unwrap())
-            .unwrap()
-    };
-    confirm(&receipt(&report), &report).unwrap();
+    confirm(&response(200, &report), &report).unwrap();
     let mut incomplete = report.clone();
     incomplete.as_object_mut().unwrap().remove("batch_sha256");
     assert_eq!(
-        confirm(&receipt(&incomplete), &report).unwrap_err().code,
+        confirm(&response(200, &incomplete), &report)
+            .unwrap_err()
+            .code,
         "E_DEPLOY_UNKNOWN"
     );
     let source = std::fs::read_to_string(&project)
@@ -194,14 +191,13 @@ async fn project_batches_recursive_local_builds_once_and_preserves_store_edges()
     );
 }
 
-fn project(root: &Path) {
-    std::fs::write(
-        root.join("jade.toml"),
-        "[package]\nname='hello'\nversion='1.0.0'\ndescription='Local project'\nlicense='MIT'\n",
-    )
-    .unwrap();
-    std::fs::create_dir(root.join("public")).unwrap();
+fn write_project(root: &Path, name: &str, metadata: &str) {
+    std::fs::create_dir_all(root.join("public")).unwrap();
     std::fs::write(root.join("public/index.html"), "first").unwrap();
+    let manifest = format!(
+        "[package]\nname='{name}'\nversion='1.0.0'\ndescription='Local project'\nlicense='MIT'\n{metadata}"
+    );
+    std::fs::write(root.join("jade.toml"), manifest).unwrap();
 }
 
 fn projects(path: &Path) -> Result<BTreeMap<String, PathBuf>> {
@@ -226,16 +222,17 @@ async fn local_dependencies_resolve_from_each_manifest_and_paths_stay_out_of_pac
     let root = tempfile::tempdir().unwrap();
     let app = root.path().join("app");
     let local = root.path().join("profile");
-    for path in [&app, &local] {
-        std::fs::create_dir(path).unwrap();
-        project(path);
-    }
-    let app_manifest = std::fs::read_to_string(app.join("jade.toml")).unwrap();
-    std::fs::write(app.join("jade.toml"), format!("{app_manifest}\n[[dependencies]]\nname='profile'\nversion='1.0.0'\npath='../profile'\n\n[[dependencies]]\nname='message'\nversion='0.2.1'\n")).unwrap();
-    let local_manifest = std::fs::read_to_string(local.join("jade.toml"))
-        .unwrap()
-        .replace("name='hello'", "name='profile'\nauthor='std.dhttp.net'");
-    std::fs::write(local.join("jade.toml"), local_manifest).unwrap();
+    let setup = |version| {
+        write_project(
+            &app,
+            "hello",
+            &format!(
+                "[[dependencies]]\nname='profile'\nversion='{version}'\npath='../profile'\n\n[[dependencies]]\nname='message'\nversion='0.2.1'\n"
+            ),
+        )
+    };
+    setup("1.0.0");
+    write_project(&local, "profile", "author='std.dhttp.net'");
     let locals = projects(&app.join("jade.toml")).unwrap();
     assert_eq!(locals.len(), 2);
     assert_eq!(locals["profile"], local.canonicalize().unwrap());
@@ -259,11 +256,7 @@ async fn local_dependencies_resolve_from_each_manifest_and_paths_stay_out_of_pac
     .unwrap();
     // Cargo's bare 1.0.0 permits 1.0.1. Only an explicit pin rejects the patch.
     assert!(projects(&app).is_ok());
-    let entry = app.join("jade.toml");
-    let pinned = std::fs::read_to_string(&entry)
-        .unwrap()
-        .replace("version='1.0.0'\npath=", "version='=1.0.0'\npath=");
-    std::fs::write(entry, pinned).unwrap();
+    setup("=1.0.0");
     assert!(projects(&app).is_err());
 }
 
@@ -272,75 +265,60 @@ fn local_dependency_cycle_is_collected_once() {
     let root = tempfile::tempdir().unwrap();
     let message = root.path().join("message");
     let group = root.path().join("group");
-    for (path, name, dep) in [(&message, "message", "group"), (&group, "group", "message")] {
-        std::fs::create_dir(path).unwrap();
-        project(path);
-        let manifest = path.join("jade.toml");
-        let text = std::fs::read_to_string(&manifest)
-            .unwrap()
-            .replace("name='hello'", &format!("name='std/comm/{name}'"));
-        std::fs::write(manifest, format!("{text}\n[[dependencies]]\nname='std/comm/{dep}'\nversion='1.0.0'\npath='../{dep}'\n")).unwrap();
-    }
+    write_project(
+        &message,
+        "std/comm/message",
+        "[[dependencies]]\nname='std/comm/group'\nversion='1.0.0'\npath='../group'",
+    );
+    let depends = |version, path| {
+        write_project(
+            &group,
+            "std/comm/group",
+            &format!("[[dependencies]]\nname='std/comm/message'\nversion='{version}'\n{path}"),
+        )
+    };
+    depends("1.0.0", "path='../message'");
     let local = projects(&message).unwrap();
     assert_eq!(local.len(), 2);
     assert_eq!(local["std/comm/message"], message.canonicalize().unwrap());
     assert_eq!(local["std/comm/group"], group.canonicalize().unwrap());
 
-    let manifest = group.join("jade.toml");
-    let text = std::fs::read_to_string(&manifest)
-        .unwrap()
-        .replace("path='../message'", "");
-    std::fs::write(&manifest, &text).unwrap();
+    depends("1.0.0", "");
     assert_eq!(projects(&message).unwrap().len(), 2);
-    let text = text.replace(
-        "name='std/comm/message'\nversion='1.0.0'",
-        "name='std/comm/message'\nversion='2.0.0'",
-    );
-    std::fs::write(&manifest, text).unwrap();
+    depends("2.0.0", "");
     assert!(projects(&message).is_err());
 }
 
 #[test]
 fn conflicting_versions_in_one_manifest_are_rejected() {
     let root = tempfile::tempdir().unwrap();
-    project(root.path());
-    let manifest = std::fs::read_to_string(root.path().join("jade.toml")).unwrap();
-    std::fs::write(root.path().join("jade.toml"), format!("{manifest}\n[[dependencies]]\nname='message'\nversion='0.2.1'\n\n[[dependencies]]\nname='message'\nversion='0.3.0'\n")).unwrap();
+    write_project(
+        root.path(),
+        "hello",
+        "[[dependencies]]\nname='message'\nversion='0.2.1'\n\n[[dependencies]]\nname='message'\nversion='0.3.0'",
+    );
     assert!(projects(root.path()).is_err());
-}
-
-#[tokio::test]
-async fn root_static_package_never_embeds_local_dependency_configuration() {
-    let root = tempfile::tempdir().unwrap();
-    project(root.path());
-    std::fs::rename(
-        root.path().join("public/index.html"),
-        root.path().join("index.html"),
-    )
-    .unwrap();
-    std::fs::remove_dir(root.path().join("public")).unwrap();
-    let files = built_files(root.path()).await;
-    assert!(!files.contains_key("web/jade.toml"));
 }
 
 #[tokio::test]
 async fn different_local_apps_can_require_different_remote_versions() {
     let root = tempfile::tempdir().unwrap();
-    project(root.path());
-    for (name, version) in [("a", "1.0.0"), ("b", "2.0.0")] {
-        let path = root.path().join(name);
-        std::fs::create_dir(&path).unwrap();
-        project(&path);
-        std::fs::write(path.join("jade.toml"), format!("[package]\nname='{name}'\nversion='1.0.0'\ndescription='Local app'\nlicense='MIT'\n[[dependencies]]\nname='shared'\nversion='{version}'\n")).unwrap();
+    let apps = [("a", "1.0.0"), ("b", "2.0.0")];
+    let mut deps = String::new();
+    for (name, version) in apps {
+        write_project(
+            &root.path().join(name),
+            name,
+            &format!("[[dependencies]]\nname='shared'\nversion='{version}'"),
+        );
+        deps.push_str(&format!(
+            "[[dependencies]]\nname='{name}'\nversion='1.0.0'\npath='{name}'\n"
+        ));
     }
-    let manifest = root.path().join("jade.toml");
-    let mut text = std::fs::read_to_string(&manifest).unwrap();
-    text.push_str("\n[[dependencies]]\nname='a'\nversion='1.0.0'\npath='a'\n[[dependencies]]\nname='b'\nversion='1.0.0'\npath='b'\n");
-    std::fs::write(&manifest, text).unwrap();
-    let (root, config) = crate::project::read(&manifest).unwrap();
-    assert_eq!(local_projects(&root, &config).unwrap().len(), 3);
-    for (name, version) in [("a", "1.0.0"), ("b", "2.0.0")] {
-        let files = built_files(&root.join(name)).await;
+    write_project(root.path(), "hello", &deps);
+    assert_eq!(projects(root.path()).unwrap().len(), 3);
+    for (name, version) in apps {
+        let files = built_files(&root.path().join(name)).await;
         let manifest = crate::archive::waz_manifest(&files).unwrap();
         assert_eq!(
             manifest["dependencies"],
@@ -352,7 +330,7 @@ async fn different_local_apps_can_require_different_remote_versions() {
 #[tokio::test]
 async fn minimum_host_round_trips_in_deployment_waz() {
     let root = tempfile::tempdir().unwrap();
-    project(root.path());
+    write_project(root.path(), "hello", "");
     let file = root.path().join("jade.toml");
     let base = std::fs::read_to_string(&file).unwrap();
     for invalid in [
@@ -379,35 +357,6 @@ async fn minimum_host_round_trips_in_deployment_waz() {
     }
 }
 
-#[derive(Debug)]
-struct DevelopmentPeer(dhttp::resolve::EndpointAddr);
-impl std::fmt::Display for DevelopmentPeer {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("development test host")
-    }
-}
-impl dhttp::resolve::Publish for DevelopmentPeer {
-    fn publish<'a>(
-        &'a self,
-        _: &mut dyn Iterator<Item = dhttp::resolve::EndpointAddr>,
-    ) -> dhttp::resolve::PublishFuture<'a> {
-        Box::pin(async { Ok(()) })
-    }
-}
-
-impl dhttp::resolve::Resolve for DevelopmentPeer {
-    fn lookup<'a>(
-        &'a self,
-        _: &'a str,
-        _: &'a str,
-        _: Option<dhttp::resolve::Family>,
-    ) -> dhttp::resolve::ResolveFuture<'a> {
-        use futures::{FutureExt, StreamExt};
-        async move { Ok(futures::stream::iter([(dhttp::resolve::Source::System, self.0)]).boxed()) }
-            .boxed()
-    }
-}
-
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "run alone; generates ordinary TLS credentials and owns global TLS/DNS/UDP"]
 async fn real_http3_deploys_with_ordinary_identity_credentials() {
@@ -418,8 +367,6 @@ async fn real_http3_deploys_with_ordinary_identity_credentials() {
     let root = tempfile::tempdir().unwrap();
     let host = "dev.zero.ai.dhttp.net";
     crate::test_credentials::generate(root.path(), &[("dev.zero.ai", host, &"a".repeat(64))]);
-    let profile =
-        genmeta_identity::home::IdentityProfile::try_from(root.path().join("dev.zero.ai")).unwrap();
     let ca = std::fs::read(root.path().join("ca.crt")).unwrap();
     let peer = Dock::global()
         .ephemeral_socket("127.0.0.1:0".parse().unwrap())
@@ -431,22 +378,15 @@ async fn real_http3_deploys_with_ordinary_identity_credentials() {
             .unwrap(),
     )
     .unwrap();
-    dhttp::resolve::NameService::add(Arc::new(DevelopmentPeer(
+    dhttp::resolve::NameService::add(Arc::new(crate::loopback::PeerResolver(
         dhttp::resolve::EndpointAddr::direct(peer.socket().address()),
+        host,
     )));
-    let endpoint = dhttp::Endpoint::from(
-        qbase::endpoint::Endpoint::new(
-            host,
-            profile.load_certificates().await.unwrap(),
-            profile.load_private_key().await.unwrap(),
-            profile.load_ocsp().await.unwrap(),
-        )
-        .unwrap(),
-    );
+    let endpoint = crate::loopback::endpoint(root.path(), "dev.zero.ai", host).await;
 
     let project_dir = root.path().join("app");
     std::fs::create_dir(&project_dir).unwrap();
-    project(&project_dir);
+    write_project(&project_dir, "hello", "");
     let (report, bytes) = crate::pack::build(project_dir, None, false, Some(host))
         .await
         .unwrap();
@@ -519,18 +459,14 @@ async fn undeploy_reads_only_the_requested_identity_and_verifies_the_receipt() {
         serde_json::from_slice::<Value>(&bytes).unwrap(),
         json!({"id":"test.sky.lee.dhttp.net/demo","version":"1.2.3"})
     );
-    let response = |receipt: &Value| {
-        http::Response::builder()
-            .header("server", "pishoo/0.9.5")
-            .body(serde_json::to_vec(receipt).unwrap())
-            .unwrap()
-    };
-    confirm(&response(&expected), &expected).unwrap();
+    confirm(&response(200, &expected), &expected).unwrap();
     for field in ["id", "version", "removed", "data_retained"] {
         let mut changed = expected.clone();
         changed.as_object_mut().unwrap().remove(field);
         assert_eq!(
-            confirm(&response(&changed), &expected).unwrap_err().code,
+            confirm(&response(200, &changed), &expected)
+                .unwrap_err()
+                .code,
             "E_DEPLOY_UNKNOWN"
         );
     }

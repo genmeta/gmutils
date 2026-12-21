@@ -22,6 +22,10 @@ mod project;
 mod upload;
 
 #[cfg(test)]
+#[path = "../tests/common/loopback.rs"]
+mod loopback;
+
+#[cfg(test)]
 #[path = "../tests/support/upload_credentials.rs"]
 mod test_credentials;
 

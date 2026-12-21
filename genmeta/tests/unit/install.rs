@@ -1272,10 +1272,6 @@ fn hierarchical_names_and_qualified_ids_keep_the_entire_package_name() {
         package_name("dev.genmeta.tech.dhttp.net/comm/group"),
         "comm/group"
     );
-    assert_eq!(
-        store_id("dev.genmeta.tech.dhttp.net/comm/group"),
-        "dev.genmeta.tech.dhttp.net/comm/group"
-    );
 }
 
 #[tokio::test]

@@ -11,6 +11,7 @@ keywords = ["genmeta", "dhttp", "cli", "launcher"]
 categories = ["command-line-utilities"]
 
 [dependencies]
+jade-waz.workspace = true
 bytes.workspace = true
 semver = "1"
 clap = { workspace = true }

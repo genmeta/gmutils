@@ -8,6 +8,7 @@ use genmeta_identity::{
 };
 use http::{Response, StatusCode, Uri, header};
 use http_body_util::BodyExt;
+use jade_waz::version::release_version as valid_version;
 use serde_json::{Value, json};
 use snafu::{OptionExt, ResultExt, Whatever, ensure_whatever, whatever};
 
@@ -32,17 +33,7 @@ const PARTIAL: &str = "Dependencies already installed successfully are retained;
 const SERVICE: &str = "Start or enable the correct Pishoo service for the selected identity, and check the installation route and access permissions.";
 
 fn valid_name(name: &str) -> bool {
-    !matches!(name, "list" | "install")
-        && name.len() <= 63
-        && name.split('/').all(|segment| {
-            segment
-                .as_bytes()
-                .first()
-                .is_some_and(u8::is_ascii_lowercase)
-                && segment
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        })
+    !matches!(name, "list" | "install") && jade_waz::valid_package_name(name)
 }
 
 fn qualified(target: &str) -> bool {
@@ -57,11 +48,6 @@ fn package_name(target: &str) -> &str {
     } else {
         target
     }
-}
-
-fn store_id(id: &str) -> String {
-    let (author, name) = id.split_once('/').unwrap();
-    format!("{author}/{name}")
 }
 
 fn valid_target(target: &str) -> bool {
@@ -82,17 +68,6 @@ fn normalize_target(target: &str) -> String {
         return format!("{author}/{name}");
     }
     target.to_owned()
-}
-
-fn valid_version(version: &str) -> bool {
-    let parts: Vec<_> = version.split('.').collect();
-    parts.len() == 3
-        && parts.iter().all(|part| {
-            !part.is_empty()
-                && (part.len() == 1 || !part.starts_with('0'))
-                && part.bytes().all(|b| b.is_ascii_digit())
-                && part.parse::<u64>().is_ok()
-        })
 }
 
 fn valid_hash(value: &Value) -> bool {
@@ -147,10 +122,7 @@ fn validate_release(
             && valid_hash(&value["package_sha256"])
             && valid_hash(&value["author_owner_hash"])
             && value["download_path"]
-                == format!(
-                    "/store/v1/{collection}/{}/versions/{release}/package.waz",
-                    store_id(id)
-                ),
+                == format!("/store/v1/{collection}/{id}/versions/{release}/package.waz"),
         "Invalid store package size, digest, author owner hash, or download path"
     );
     Ok(())
@@ -277,15 +249,12 @@ where
         );
         matches.into_iter().next().unwrap()
     };
-    let path = format!(
-        "/store/v1/{collection}/{}{}",
-        store_id(&id),
-        match (version, host_query) {
-            (Some(v), _) => format!("/versions/{v}"),
-            (None, Some(query)) => format!("?{query}"),
-            (None, None) => String::new(),
-        }
-    );
+    let base = format!("/store/v1/{collection}/{id}");
+    let path = match (version, host_query) {
+        (Some(v), _) => format!("{base}/versions/{v}"),
+        (None, Some(query)) => format!("{base}?{query}"),
+        (None, None) => base,
+    };
     let bytes = get(path).await.whatever_context(format!(
         "Cannot resolve {}{} from {STORE}",
         display::package_id(&id),
