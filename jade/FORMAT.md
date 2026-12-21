@@ -60,7 +60,7 @@ Readers also accept earlier v2 manifests using `backend` and `frontend`.
 The two naming schemes cannot be mixed in a manifest.
 Unknown manifest, package, and document fields are rejected.
 
-`dependencies` is an explicit array of exact name/version objects, with at most
+`dependencies` is an explicit array of package names and version requirements, with at most
 100 entries. A nonempty TOML dependency list may use tables.
 
 ```toml
@@ -68,6 +68,10 @@ Unknown manifest, package, and document fields are rejected.
 name = "std/profile"
 version = "0.3.1"
 ```
+
+All WAZ v2 dependencies use Cargo requirements, including previously published
+archives. A bare `0.3.1` is equivalent to `^0.3.1`. Use `=0.3.1` for a pin.
+A WAZ v1 dependency always refers to the exact published version.
 
 Local dependency `path` values belong to `jade.toml` and are omitted from releases.
 Historical author-qualified dependencies retain their exact identity checks.

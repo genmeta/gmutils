@@ -77,7 +77,7 @@ fn input_accepts_only_store_names_and_exact_versions() {
 #[tokio::test]
 async fn invalid_input_makes_no_requests() {
     assert!(
-        resolve("./workspace", None, |_| async {
+        resolve("./workspace", None, None, |_| async {
             panic!("no network or file fallback")
         })
         .await
@@ -91,7 +91,7 @@ async fn unique_short_name_filters_fuzzy_matches_and_reads_latest_detail() {
     let mut similar = release("other.dhttp.net", "workspace-extra", "app", "10.0.0");
     similar["title"] = json!("workspace");
     let mut requests = Vec::new();
-    let result = resolve("workspace", None, |path| {
+    let result = resolve("workspace", None, None, |path| {
         requests.push(path.clone());
         let bytes = if path.contains('?') {
             catalog(vec![similar.clone(), target.clone()], 1, 2)
@@ -120,7 +120,7 @@ async fn ambiguity_on_later_page_lists_full_ids_and_never_installs() {
     );
     let second = vec![release("second.dhttp.net", "workspace", "app", "0.2.0")];
     let mut calls = 0;
-    let error = resolve("workspace", None, |_| {
+    let error = resolve("workspace", None, None, |_| {
         calls += 1;
         let bytes = if calls == 1 {
             catalog(first.clone(), 1, 101)
@@ -139,7 +139,7 @@ async fn ambiguity_on_later_page_lists_full_ids_and_never_installs() {
 #[tokio::test]
 async fn full_id_and_explicit_lib_version_use_only_exact_endpoint() {
     let target = release("dev.dhttp.net", "chat", "lib", "0.2.0");
-    let result = resolve("dev.dhttp.net/chat", Some("0.2.0"), |path| {
+    let result = resolve("dev.dhttp.net/chat", Some("0.2.0"), None, |path| {
         assert_eq!(path, "/store/v1/packages/dev.dhttp.net/chat/versions/0.2.0");
         let bytes = serde_json::to_vec(&target).unwrap();
         async { Ok(bytes) }
@@ -155,7 +155,7 @@ async fn full_id_and_explicit_lib_version_use_only_exact_endpoint() {
 #[tokio::test]
 async fn missing_legal_name_is_a_store_error_without_file_fallback() {
     let mut calls = 0;
-    let error = resolve("workspace", None, |_| {
+    let error = resolve("workspace", None, None, |_| {
         calls += 1;
         async { Ok(catalog(vec![], 1, 0)) }
     })
@@ -176,7 +176,7 @@ async fn invalid_pagination_and_budgets_fail_closed() {
         json!({"libs":[], "page":1,"page_size":100,"total":0}),
     ] {
         assert!(
-            resolve("workspace", None, |_| {
+            resolve("workspace", None, None, |_| {
                 let bytes = serde_json::to_vec(&value).unwrap();
                 async { Ok(bytes) }
             })
@@ -212,7 +212,7 @@ async fn failed_or_changed_later_page_does_not_establish_uniqueness() {
         .collect();
     for total in [100, 102] {
         let mut calls = 0;
-        let error = resolve("workspace", None, |_| {
+        let error = resolve("workspace", None, None, |_| {
             calls += 1;
             let bytes = if calls == 1 {
                 catalog(first.clone(), 1, 101)
@@ -227,7 +227,7 @@ async fn failed_or_changed_later_page_does_not_establish_uniqueness() {
         assert_eq!(calls, 2);
     }
     let mut calls = 0;
-    let result = resolve("workspace", None, |_| {
+    let result = resolve("workspace", None, None, |_| {
         calls += 1;
         let bytes = catalog(first.clone(), 1, 101);
         async move {
@@ -494,7 +494,7 @@ fn author_conflicts_show_the_selected_host_and_actionable_commands() {
 async fn missing_explicit_package_names_the_author_without_trying_other_authors() {
     let target = normalize_target("dev.genmeta.tech/hello");
     let mut calls = Vec::new();
-    let error = resolve(&target, Some("1.0.0"), |path| {
+    let error = resolve(&target, Some("1.0.0"), None, |path| {
         calls.push(path);
         async { whatever!("Store package was not found") }
     })
@@ -593,7 +593,7 @@ async fn response_body_is_bounded_and_preserves_plain_text_service_errors() {
 async fn resolution_deadline_covers_all_pages_instead_of_resetting_per_request() {
     let mut calls = 0;
     let start = tokio::time::Instant::now();
-    let error = resolve_with_deadline("workspace", None, |_| {
+    let error = resolve_with_deadline("workspace", None, None, |_| {
         calls += 1;
         let page = calls;
         async move {
@@ -735,12 +735,22 @@ async fn host_api_commands_authenticate_and_preserve_methods_bodies_and_errors()
                             .lock()
                             .unwrap()
                             .push((method.clone(), path.clone(), bytes.to_vec()));
-                        let (status, value) = if path == "/std/sys/pkg/install" {
-                            assert_eq!(method, http::Method::POST);
+                        let (status, value) = if path == "/std/sys/pkg?upgradable=true" {
+                            assert_eq!(method, http::Method::GET);
+                            (StatusCode::OK,json!([{"name":"demo","author":"alice.dhttp.net","version":"1.0.0","latest_version":"1.1.0"}]))
+                        } else if path == "/std/sys/pkg" && method == http::Method::POST {
                             let input: Value = serde_json::from_slice(&bytes).unwrap();
                             match input["name"].as_str() {
                                 Some("demo") => {
-                                    assert_eq!(input, json!({"author":"alice.dhttp.net","name":"demo","version":input["version"]}));
+                                    let mut expected = json!({"author":"alice.dhttp.net","name":"demo","version":input["version"]});
+                                    if input.get("from_version").is_some() {
+                                        expected["from_version"]="1.0.0".into();
+                                        if input["version"]=="1.2.0" {
+                                            return Ok::<_,dhttp::BoxError>(http::Response::builder().status(StatusCode::CONFLICT)
+                                                .body(http_body_util::Full::new(bytes::Bytes::from_static(br#"{"error":"package_version_conflict","message":"changed"}"#)).boxed_unsync()).unwrap());
+                                        }
+                                    }
+                                    assert_eq!(input, expected);
                                     let version = input["version"].as_str().unwrap();
                                     assert!(matches!(version, "1.0.0" | "1.1.0"));
                                     (StatusCode::OK, json!({"has_app":true,"id":"alice.dhttp.net/demo","version":version,"entry":"/"}))
@@ -858,7 +868,7 @@ async fn host_api_commands_authenticate_and_preserve_methods_bodies_and_errors()
         requests.lock().unwrap()[0],
         (
             http::Method::POST,
-            "/std/sys/pkg/install".into(),
+            "/std/sys/pkg".into(),
             br#"{"author":"alice.dhttp.net","name":"demo","version":"1.0.0"}"#.to_vec()
         )
     );
@@ -1029,6 +1039,23 @@ async fn host_api_commands_authenticate_and_preserve_methods_bodies_and_errors()
         assert_eq!(calls[2].0, http::Method::DELETE);
         assert_eq!(calls[2].1, path);
     }
+    let receipt = update_selected(&endpoint, &owner, &pin, &current, None)
+        .await
+        .unwrap();
+    assert_eq!(receipt["version"], "1.1.0");
+    let calls = std::mem::take(&mut *requests.lock().unwrap());
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].1, "/std/sys/pkg?upgradable=true");
+    assert_eq!(calls[1].1, "/std/sys/pkg");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&calls[1].2).unwrap(),
+        json!({"name":"demo","author":"alice.dhttp.net","from_version":"1.0.0","version":"1.1.0"})
+    );
+    let refusal = update_selected(&endpoint, &owner, &pin, &current, Some("1.2.0"))
+        .await
+        .unwrap_err();
+    assert!(report(refusal).contains("package_version_conflict"));
+    assert_eq!(std::mem::take(&mut *requests.lock().unwrap()).len(), 1);
     legacy_host.store(true, std::sync::atomic::Ordering::Relaxed);
     let err = uninstall_packages(&endpoint, &owner, &target, Some("0.3.16"))
         .await
@@ -1070,7 +1097,7 @@ async fn first_bare_install_resolves_a_unique_nonofficial_author() {
     let selected = choose_release_target("install", &target, None).unwrap();
     let published = release("dev.alice.smith.dhttp.net", "journal", "app", "0.1.3");
     let mut requests = Vec::new();
-    let result = resolve(selected, Some("0.1.3"), |path| {
+    let result = resolve(selected, Some("0.1.3"), None, |path| {
         requests.push(path.clone());
         let bytes = if path.contains('?') {
             catalog(vec![published.clone()], 1, 1)
@@ -1101,7 +1128,7 @@ async fn bare_install_keeps_the_installed_author_without_searching_the_store() {
         let selected = choose_release_target("install", &target, Some(&current)).unwrap();
         let published = release(author, "journal", "app", "0.1.3");
         let mut requests = Vec::new();
-        let result = resolve(selected, None, |path| {
+        let result = resolve(selected, None, None, |path| {
             requests.push(path);
             let bytes = serde_json::to_vec(&published).unwrap();
             async { Ok(bytes) }
@@ -1119,7 +1146,7 @@ async fn first_bare_install_lists_all_authors_without_preferring_the_official_au
     let target = normalize_target("journal");
     let selected = choose_release_target("install", &target, None).unwrap();
     let mut requests = Vec::new();
-    let error = resolve(selected, None, |path| {
+    let error = resolve(selected, None, None, |path| {
         requests.push(path);
         let bytes = catalog(
             vec![
@@ -1257,7 +1284,7 @@ async fn std_namespace_names_never_fall_back_to_a_short_publisher() {
     assert_eq!(target, "std/comm/message");
     assert!(valid_target(&target));
     let mut requests = Vec::new();
-    let result = resolve(&target, Some("0.3.4"), |path| {
+    let result = resolve(&target, Some("0.3.4"), None, |path| {
         requests.push(path);
         async { Ok(catalog(vec![], 1, 0)) }
     })
@@ -1274,7 +1301,7 @@ async fn std_namespace_names_never_fall_back_to_a_short_publisher() {
 async fn std_namespace_names_resolve_as_complete_store_names() {
     let published = release("dev.genmeta.tech.dhttp.net", "std/profile", "lib", "0.3.1");
     let mut requests = Vec::new();
-    let selected = resolve("std/profile", Some("0.3.1"), |path| {
+    let selected = resolve("std/profile", Some("0.3.1"), None, |path| {
         requests.push(path.clone());
         let bytes = if path.contains('?') {
             catalog(vec![published.clone()], 1, 1)
@@ -1346,4 +1373,65 @@ fn management_pins_start_at_0_9_5_and_require_an_unambiguous_server() {
     assert!(HostVersion::from_list(&headers).is_err());
     headers.insert(header::SERVER, "pishoo/0.9".parse().unwrap());
     assert!(HostVersion::from_list(&headers).is_err());
+}
+
+#[tokio::test]
+async fn negotiated_install_filters_both_catalog_and_latest_but_keeps_exact_detail() {
+    let mut calls = Vec::new();
+    let mut next = release("dev.alice.dhttp.net", "workspace", "app", "0.4.3");
+    next["pishoo_version"] = ">=0.9.5".into();
+    for version in [None, Some("0.4.3")] {
+        let selected = resolve("workspace", version, Some("0.9.5"), |path| {
+            let response = if path.starts_with("/store/v1/packages?") {
+                catalog(vec![next.clone()], 1, 1)
+            } else {
+                serde_json::to_vec(&next).unwrap()
+            };
+            calls.push(path);
+            async move { Ok(response) }
+        })
+        .await
+        .unwrap();
+        assert_eq!(selected["version"], "0.4.3");
+    }
+    assert_eq!(
+        calls,
+        [
+            "/store/v1/packages?q=workspace&page=1&page_size=100&pishoo_version=0.9.5",
+            "/store/v1/packages/dev.alice.dhttp.net/workspace?pishoo_version=0.9.5",
+            "/store/v1/packages?q=workspace&page=1&page_size=100&pishoo_version=0.9.5",
+            "/store/v1/packages/dev.alice.dhttp.net/workspace/versions/0.4.3"
+        ]
+    );
+    next["pishoo_version"] = ">=0.10.0".into();
+    assert!(
+        resolve(
+            "dev.alice.dhttp.net/workspace",
+            None,
+            Some("0.9.5"),
+            |_| async { Ok(serde_json::to_vec(&next).unwrap()) }
+        )
+        .await
+        .is_err()
+    );
+}
+
+#[test]
+fn independent_updates_reject_ambiguous_stale_or_rebound_targets() {
+    let mut current = json!({"id":"alice.dhttp.net/demo","version":"1.0.0"});
+    let row = json!({"name":"demo","author":"alice.dhttp.net","version":"1.0.0","latest_version":"1.1.0"});
+    assert_eq!(
+        independent_target(&current, None, &json!([])).unwrap(),
+        None
+    );
+    assert!(independent_target(&current, Some("1.0.0"), &Value::Null).is_err());
+    assert!(independent_target(&current, Some("0.9.9"), &Value::Null).is_err());
+    assert!(independent_target(&current, None, &json!([row, row])).is_err());
+    for key in ["author", "version", "latest_version"] {
+        let mut bad = row.clone();
+        bad[key] = "0.2.0".into();
+        assert!(independent_target(&current, None, &json!([bad])).is_err());
+    }
+    current["development"] = true.into();
+    assert!(independent_target(&current, Some("1.2.0"), &Value::Null).is_err());
 }

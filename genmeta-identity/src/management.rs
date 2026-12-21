@@ -28,6 +28,11 @@ impl HostVersion {
         self.0.as_ref()
     }
 
+    /// The exact release negotiated from the authenticated package list.
+    pub fn release(&self) -> Option<&str> {
+        self.selector()?.to_str().ok()?.strip_prefix('=')
+    }
+
     pub fn apply<B>(&self, request: dhttp::Request<B>) -> dhttp::Request<B> {
         match &self.0 {
             Some(pin) => {

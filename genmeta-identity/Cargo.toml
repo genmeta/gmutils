@@ -1,7 +1,7 @@
 [package]
 name = "genmeta-identity"
 description = "managing identities for genmeta network"
-version = "0.5.3"
+version = "0.5.4"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -10,7 +10,7 @@ readme.workspace = true
 keywords = ["genmeta", "dhttp", "identity", "certificate", "cli"]
 categories = ["command-line-utilities", "cryptography"]
 # Disposable signing keys are source-checkout test fixtures, never release assets.
-exclude = ["tests/fixtures/**/*.key.pem"]
+exclude = ["tests/fixtures/**/*.key.pem", "tests/fixtures/**/*.key"]
 
 [dependencies]
 jade-waz = { workspace = true, features = ["certificates"] }

@@ -51,7 +51,7 @@ genmeta --version
 | `jade deploy / undeploy` | 持久部署或撤下指定的开发包 | 普通身份凭据和目标身份的部署授权 |
 | `jade publish` | 上传项目对应的已构建包或指定 WAZ，不隐式构建 | 包内作者的开发者上传凭据，商店可达 |
 | `genmeta install` | 安装商店中已发布的 App 或 Lib 及其精确依赖 | 本地身份的 Pishoo 已运行并启用，商店可达 |
-| `genmeta update` | 从原发布者更新已安装的包 | 同上，且包已安装 |
+| `genmeta update` | 按宿主支持的协议更新已安装的包 | 同上，且包已安装 |
 | `genmeta uninstall` | 卸载指定版本或明确列出的包，保留数据 | 本地身份的 Pishoo 已运行并启用 |
 | `genmeta install --list` | 列出已安装的 App、Lib | 同上 |
 | `genmeta install --info` | 查看已安装包及其精确依赖 | 同上 |
@@ -507,11 +507,11 @@ genmeta install --info TARGET [--id NAME]
 
 | 命令 | 行为 |
 | --- | --- |
-| `install` | 未安装时安装，已安装时沿用登记作者，同版本由 Pishoo 检查并按需修复；默认选择最新已发布版本，`--version` 可切换到精确版本（含旧版），由 Pishoo 安装精确依赖 |
-| `update` | 要求包已安装，保持原发布者，默认选择最新版本，也可显式指定版本 |
+| `install` | 默认选择与宿主兼容的最新发行版。沿用登记作者，同版本可按需修复。允许用 `--version` 指定旧版，宿主负责补齐缺失依赖 |
+| `update` | 保持已装包的发布者。Pishoo 0.9.5 起，默认选择能独立升级的最高版本，也可指定更高的目标版本 |
 | `uninstall` | 带 `--version` 时仅移除一个包的指定版本。省略时移除所列包的全部版本。保留业务数据和权限规则 |
 | `list` | 查询所选身份服务上的已安装目录 |
-| `info` | 查询所选身份服务上的已安装包和精确依赖 |
+| `info` | 查询所选身份服务上的已安装包和依赖要求 |
 
 目标名称规则：
 
@@ -531,6 +531,8 @@ genmeta update workspace --id alice.smith
 genmeta uninstall std/demo/message --version 0.3.17 --id alice.smith
 genmeta uninstall hello --id alice.smith
 ```
+
+从 Pishoo 0.9.5 起，首次安装按已认证的宿主版本筛选商店目录和最新详情。更新时，`genmeta update` 由宿主计算可独立升级的版本，提交时核对当前默认版。指定 `--version` 要求目标更高。没有可用候选时返回 `updated: false`。升级只使用已装依赖。旧宿主沿用原协议，业务拒绝后不会切换接口重试。
 
 按版本卸载要求 Pishoo 0.9.5 或更高版本。只能指定一个包和一个完整三段版本号。移除默认版后由剩余最高版本接替。宿主能力不明、版本不存在或依赖冲突时停止，不改成整包卸载。单包卸载不会自动移除其他包。若要一起移除互相依赖的包，明确列出所有目标，如 `genmeta uninstall std/demo/message std/demo/group`。
 

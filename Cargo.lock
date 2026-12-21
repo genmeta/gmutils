@@ -1627,7 +1627,7 @@ dependencies = [
 
 [[package]]
 name = "genmeta"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "bytes",
  "clap",
@@ -1664,7 +1664,7 @@ dependencies = [
 
 [[package]]
 name = "genmeta-access"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "axum",
  "bytes",
@@ -1687,7 +1687,7 @@ dependencies = [
 
 [[package]]
 name = "genmeta-curl"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "async-compression",
  "bytes",
@@ -1714,7 +1714,7 @@ dependencies = [
 
 [[package]]
 name = "genmeta-discover"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "clap",
  "dhttp",
@@ -1728,7 +1728,7 @@ dependencies = [
 
 [[package]]
 name = "genmeta-doctor"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "clap",
  "genmeta-nat",
@@ -1739,7 +1739,7 @@ dependencies = [
 
 [[package]]
 name = "genmeta-identity"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -1787,7 +1787,7 @@ dependencies = [
 
 [[package]]
 name = "genmeta-nat"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "clap",
  "dhttp",
@@ -1803,7 +1803,7 @@ dependencies = [
 
 [[package]]
 name = "genmeta-nslookup"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "clap",
  "dhttp",
@@ -1819,7 +1819,7 @@ dependencies = [
 
 [[package]]
 name = "genmeta-proxy"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "bytes",
  "clap",
@@ -2398,7 +2398,7 @@ checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
 name = "jade"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "base64 0.23.1",
  "bytes",

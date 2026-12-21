@@ -178,13 +178,19 @@ fn validate_detail(value: &Value) -> Result<(), Whatever> {
     Ok(())
 }
 
-async fn resolve<F, Fut>(target: &str, version: Option<&str>, mut get: F) -> Result<Value, Whatever>
+async fn resolve<F, Fut>(
+    target: &str,
+    version: Option<&str>,
+    host_version: Option<&str>,
+    mut get: F,
+) -> Result<Value, Whatever>
 where
     F: FnMut(String) -> Fut,
     Fut: Future<Output = Result<Vec<u8>, Whatever>>,
 {
     validate_input(target, version)?;
     let collection = "packages";
+    let host_query = host_version.map(|release| format!("pishoo_version={release}"));
     let mut remaining = RESOLUTION_BYTES;
     let id = if qualified(target) {
         target.to_owned()
@@ -195,8 +201,12 @@ where
         let mut page = 1;
         loop {
             let bytes = get(format!(
-                "/store/v1/{collection}?q={}&page={page}&page_size={PAGE_SIZE}",
-                target.replace('/', "%2F")
+                "/store/v1/{collection}?q={}&page={page}&page_size={PAGE_SIZE}{}",
+                target.replace('/', "%2F"),
+                host_query
+                    .as_deref()
+                    .map(|q| format!("&{q}"))
+                    .unwrap_or_default()
             ))
             .await
             .whatever_context("Store resolution incomplete: catalog page request failed")?;
@@ -270,9 +280,11 @@ where
     let path = format!(
         "/store/v1/{collection}/{}{}",
         store_id(&id),
-        version
-            .map(|v| format!("/versions/{v}"))
-            .unwrap_or_default()
+        match (version, host_query) {
+            (Some(v), _) => format!("/versions/{v}"),
+            (None, Some(query)) => format!("?{query}"),
+            (None, None) => String::new(),
+        }
     );
     let bytes = get(path).await.whatever_context(format!(
         "Cannot resolve {}{} from {STORE}",
@@ -284,21 +296,34 @@ where
     let value = decode_resolution(&bytes, &mut remaining)?;
     validate_release(&value, Some(&id), version)?;
     validate_detail(&value)?;
+    if let (Some(host), Some(required)) = (host_version, value.get("pishoo_version")) {
+        ensure_whatever!(
+            required
+                .as_str()
+                .and_then(|raw| semver::VersionReq::parse(raw).ok())
+                .is_some_and(|req| semver::Version::parse(host).is_ok_and(|v| req.matches(&v))),
+            "Selected package requires Pishoo {required}; current host is {host}"
+        );
+    }
     Ok(value)
 }
 
 async fn resolve_with_deadline<F, Fut>(
     target: &str,
     version: Option<&str>,
+    host_version: Option<&str>,
     get: F,
 ) -> Result<Value, Whatever>
 where
     F: FnMut(String) -> Fut,
     Fut: Future<Output = Result<Vec<u8>, Whatever>>,
 {
-    tokio::time::timeout(RESOLUTION_TIMEOUT, resolve(target, version, get))
-        .await
-        .whatever_context("Store resolution incomplete: the 120-second deadline was exceeded")?
+    tokio::time::timeout(
+        RESOLUTION_TIMEOUT,
+        resolve(target, version, host_version, get),
+    )
+    .await
+    .whatever_context("Store resolution incomplete: the 120-second deadline was exceeded")?
 }
 
 fn decode_resolution(bytes: &[u8], remaining: &mut usize) -> Result<Value, Whatever> {
@@ -483,12 +508,13 @@ async fn install(
         .whatever_context("Selected endpoint has no identity")?;
     let bytes = serde_json::to_vec(&install_body(release))
         .whatever_context("Failed to encode installation JSON")?;
+    let path = if pin.selector().is_some() {
+        "/std/sys/pkg"
+    } else {
+        "/std/sys/pkg/install"
+    };
     let (upload, receive) = pin
-        .apply(
-            endpoint
-                .post(uri(host, "/std/sys/pkg/install")?)
-                .owner(owner.clone()),
-        )
+        .apply(endpoint.post(uri(host, path)?).owner(owner.clone()))
         .header(
             header::ACCEPT,
             http::HeaderValue::from_static("application/json"),
@@ -769,23 +795,143 @@ pub(super) async fn run(
         return Ok(());
     }
     let selected = choose_release_target(operation, target, current.as_ref())?;
-    eprintln!(
-        "Resolving package {} from the store for identity {}",
-        display::package_id(selected),
-        display::identity(host)
-    );
-    let release = resolve_with_deadline(selected, version.as_deref(), |path| {
-        let endpoint = &endpoint;
-        async move { store_get(endpoint, &path).await }
-    })
-    .await?;
-    let output = install_selected(&endpoint, &owner, &pin, current.as_ref(), &release).await?;
+    let output = if operation == "update" && pin.selector().is_some() {
+        let current = current
+            .as_ref()
+            .whatever_context("Package is not installed")?;
+        update_selected(&endpoint, &owner, &pin, current, version.as_deref()).await?
+    } else {
+        eprintln!(
+            "Resolving package {} from the store for identity {}",
+            display::package_id(selected),
+            display::identity(host)
+        );
+        let release = resolve_with_deadline(selected, version.as_deref(), pin.release(), |path| {
+            let endpoint = &endpoint;
+            async move { store_get(endpoint, &path).await }
+        })
+        .await?;
+        install_selected(&endpoint, &owner, &pin, current.as_ref(), &release).await?
+    };
     println!(
         "{}",
         serde_json::to_string(&display::package_output(output))
             .whatever_context("Failed to encode success output")?
     );
     Ok(())
+}
+
+// Only the selected host knows the retained versions, dependency graph and shared volumes.
+fn independent_target(
+    current: &Value,
+    requested: Option<&str>,
+    candidates: &Value,
+) -> Result<Option<Value>, Whatever> {
+    let id = current["id"]
+        .as_str()
+        .whatever_context("Missing installed package ID")?;
+    let (author, name) = id
+        .split_once('/')
+        .whatever_context("Missing installed publisher")?;
+    let from = current["version"]
+        .as_str()
+        .filter(|v| valid_version(v))
+        .whatever_context("Missing installed version")?;
+    ensure_whatever!(
+        current["development"] != true,
+        "Remove the active deployment before updating this package"
+    );
+    let version = match requested {
+        Some(version) => version,
+        None => {
+            let rows = candidates
+                .as_array()
+                .whatever_context("Invalid upgrade list")?;
+            let mut selected = None;
+            for row in rows {
+                let publisher = row["author"]
+                    .as_str()
+                    .whatever_context("Missing upgrade publisher")?;
+                let package = row["name"]
+                    .as_str()
+                    .whatever_context("Missing upgrade package name")?;
+                let next = row["latest_version"]
+                    .as_str()
+                    .filter(|v| valid_version(v))
+                    .whatever_context("Invalid upgrade version")?;
+                if package == name {
+                    ensure_whatever!(publisher == author, "Upgrade publisher changed for {name}");
+                    ensure_whatever!(
+                        row["version"] == from,
+                        "Installed version changed for {name}; refresh before upgrading"
+                    );
+                    ensure_whatever!(
+                        selected.replace(next).is_none(),
+                        "Duplicate upgrade candidate for {name}"
+                    );
+                }
+            }
+            let Some(next) = selected else {
+                return Ok(None);
+            };
+            next
+        }
+    };
+    ensure_whatever!(
+        valid_version(version)
+            && semver::Version::parse(version).ok() > semver::Version::parse(from).ok(),
+        "An independent update requires a version newer than {from}"
+    );
+    Ok(Some(
+        json!({"author":author,"name":name,"version":version,"from_version":from}),
+    ))
+}
+
+async fn update_selected(
+    endpoint: &dhttp::Endpoint,
+    owner: &OwnerHash,
+    pin: &HostVersion,
+    current: &Value,
+    version: Option<&str>,
+) -> Result<Value, Whatever> {
+    let host = endpoint
+        .name()
+        .whatever_context("Selected endpoint has no identity")?;
+    let candidates = if version.is_some() {
+        Value::Null
+    } else {
+        host_exchange(
+            endpoint,
+            owner,
+            pin,
+            http::Method::GET,
+            "/std/sys/pkg?upgradable=true",
+            Vec::new(),
+            "application/json",
+        )
+        .await?
+    };
+    let Some(target) = independent_target(current, version, &candidates)? else {
+        return Ok(
+            json!({"id":current["id"],"version":current["version"],"identity":host,"updated":false}),
+        );
+    };
+    let body = serde_json::to_vec(&target).whatever_context("Failed to encode upgrade")?;
+    let response = host_exchange(
+        endpoint,
+        owner,
+        pin,
+        http::Method::POST,
+        "/std/sys/pkg",
+        body,
+        "application/json",
+    )
+    .await?;
+    success(
+        &response,
+        &json!({"id":current["id"],"version":target["version"],"name":target["name"]}),
+        host,
+    )
 }
 
 async fn install_selected(

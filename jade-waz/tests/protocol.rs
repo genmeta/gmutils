@@ -160,3 +160,19 @@ fn deployment_batch_has_exact_bounded_frames() {
     assert!(split(&[255; 4]).is_err());
     assert!(split(&[0, 0, 0, 1, 1].repeat(MAX_PACKAGES + 1)).is_err());
 }
+
+#[cfg(feature = "archive")]
+#[test]
+fn historical_dependencies_follow_the_archive_format() {
+    use jade_waz::signing::Format;
+    let raw = "0.3.8";
+    assert_eq!(Format::V1.dependency_selector(raw), "=0.3.8");
+    assert!(!satisfies("0.3.9", &Format::V1.dependency_selector(raw)));
+    for spec in [raw, "^0.3.8", "=0.3.8"] {
+        assert_eq!(Format::V2.dependency_selector(spec), spec);
+        assert_eq!(
+            satisfies("0.3.9", &Format::V2.dependency_selector(spec)),
+            spec != "=0.3.8"
+        );
+    }
+}

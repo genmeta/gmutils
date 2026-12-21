@@ -1,22 +1,25 @@
-# gmutils 0.9.2-preview.4 发布准备
+# gmutils 0.9.5 发布准备
 
-目标标签为 v0.9.2-preview.4，分发包版本来自 genmeta/Cargo.toml。Jade 0.1.2-preview.4 随发行包分发。
+发行包版本取自 genmeta/Cargo.toml，随包分发 Jade 0.1.5 二进制。各工具的独立版本及依赖以 Cargo 清单和锁文件为准。
 
 ## 组件与发布顺序
 
-本轮更新 genmeta 0.9.2-preview.4 与 Jade 0.1.2-preview.4。genmeta-discover 0.5.1-preview.1 和其他工具沿用已发布版本。与 Pishoo 0.9.2-preview.4 一起验证标准 App 路径和 Jade 预览。
+本地演练在仓库根目录执行以下命令。Cargo 会临时解析同一批次中的依赖，并校验拆包后的源码。命令可能读取 crates.io 索引和依赖，不会上传。
 
-新建 API/fullstack 项目的 Rust 源码目录为 `wasm/`；继续识别已有 `api/`、`lib/` 工程，前端 api 模块不变。
+```sh
+cargo package --workspace --exclude jade --locked --allow-dirty
+cargo build --release --locked -p genmeta -p jade --bins
+```
+
+交付前使用干净检出，移除 `--allow-dirty`。检查制品中不含测试私钥，确保发布构建没有设置 `DHTTP_ROOT_CA_PEM` 或测试商店覆盖。测试专用 target 目录只用于测试。
+
+先验证共享库 `jade-waz`。将本地生成的 `target/package/jade-waz-0.1.0.crate` 交给 Pishoo 的 `tools/check-waz-release.py` 验证宿主与 Registry。正式发布另行授权后，按 Cargo 依赖顺序先提供共享库，再提供 genmeta-identity 及各工具，最后提供 genmeta。每一步均核对已发布版本和来源。宿主与 Registry 需要用实际索引校验和重新检查锁定构建。
 
 ## 当前契约
 
-Jade create 默认不写作者；build/run 使用 package.author，缺省时取已配置默认身份的开发子名字，未配置则报错。所有 Jade 命令均无 --id。build 只生成未签名快照，无需凭据；run 使用普通身份凭据运行本地代码；publish 按已有 WAZ 作者选择统一 ssl 凭据，签名并持久保存后上传，不重建源码。
+`jade build` 生成未签名 WAZ。`jade deploy` 使用发送者身份持久部署到指定宿主，`jade undeploy` 撤下部署。开发部署和商店签名发布各自独立。已签名制品以原始字节验证，上传结果不明时先核对原包。详见 [Jade 格式](jade/FORMAT.md)。
 
-包自身 author 保留，新 dependencies 仅有 name、精确 version 和可选本地 path，path 不写入 WAZ。历史签名包中的作者继续精确核对。包名由首个成功作者占用；同版本任何重传均返回冲突。发生结果不确定的上传只核对精确原包，不换字节重签同版本。
-
-官方作者精确为 dev.genmeta.tech.dhttp.net。genmeta install NAME 沿用已安装作者；首次安装按精确包名寻找唯一作者，歧义时要求显式 AUTHOR/NAME，不固定补官方作者。安装要求 Pishoo 0.9.1，签名、回执和完整性由宿主独立验证。
-
-普通与开发者凭据均使用身份目录 ssl/fullchain.crt、ssl/privkey.pem、ssl/stapling.ocsp。首次申请不持久保存 pending 私钥，续签沿原序列，开发者续签显式执行。生产信任根与测试根分别编译，不分发测试根二进制。
+首次安装按精确包名寻找唯一作者，歧义时要求显式 AUTHOR/NAME。后续沿用已安装作者。Pishoo 0.9.5 起默认发现按已认证的宿主版本筛选，独立升级按宿主返回的候选和原版本复核。旧宿主沿用其协议。收到业务拒绝后直接返回错误。
 
 ## 检查
 
@@ -28,10 +31,6 @@ cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
 cargo fmt --manifest-path xtask/Cargo.toml -- --check
 cargo test --manifest-path xtask/Cargo.toml --locked
 cargo clippy --manifest-path xtask/Cargo.toml --locked --all-targets -- -D warnings
-cargo publish --dry-run --locked --allow-dirty \
-  -p genmeta
 ```
 
-检查须使用独立仓库和原锁文件，不更新邻近依赖。不带发布凭据的 dry-run 不上传。Jade 脚本将测试根限定在 target/code-signing-tests。
-
-完成候选检查与源码审阅后再合并、建立不可变 annotated v0.9.2-preview.4 标签，并核对 Linux/macOS/Windows CI、MSRV 与 DEB/RPM/Homebrew/Scoop 的既有分发范围。上传 crate 和推送发行标签是实际发布步骤，本地检查不代表这些步骤已完成。
+正式放行还要检查目标版本和标签可用性、Linux/macOS/Windows CI、MSRV 及 DEB/RPM/Homebrew/Scoop 的分发范围。合并、推送标签和上传制品均独立于本地演练。

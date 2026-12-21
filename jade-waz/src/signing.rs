@@ -23,6 +23,15 @@ impl Format {
         }
     }
 
+    /// Convert a validated signed dependency to its install-time selector.
+    /// V1 only permits concrete triples. V2 keeps the original Cargo syntax.
+    pub fn dependency_selector(self, raw: &str) -> std::borrow::Cow<'_, str> {
+        match self {
+            Self::V1 => format!("={raw}").into(),
+            Self::V2 => raw.into(),
+        }
+    }
+
     pub fn signature_input(self, digest: &str) -> WazResult<Vec<u8>> {
         if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("invalid WAZ payload SHA-256".into());

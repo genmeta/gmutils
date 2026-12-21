@@ -123,7 +123,7 @@ genmeta install dev.dhttp.net/workspace --version 0.2.0 --id alice.smith
 genmeta install std.dhttp.net/message
 ```
 
-Installation defaults to the latest published package version and the configured
+Installation defaults to the latest host-compatible published version and the configured
 default identity. It installs missing packages and changes versions using the
 registered author. Pishoo checks same-version requests and can repair failed
 packages or dependencies. Use `--version` to select an exact published version,
@@ -139,10 +139,13 @@ bare names against the installed catalog and preserve the registered publisher.
 The selected identity's Pishoo service must already be running and enabled.
 Local credentials use the current account’s identity home. Installation accepts only published store releases; local package files, URLs and anonymous installation are not supported.
 
-The CLI authenticates `store.dhttp.net` and pins an exact version. It sends
-`{author, name, version}` to Pishoo with `POST /std/sys/pkg/install` to install
-a package or replace its installed version.
-Pishoo verifies and installs the package and its exact dependencies.
+On Pishoo 0.9.5 and later, the CLI includes the authenticated host version in
+catalog and latest-release requests. Pishoo resolves missing dependencies during
+installation. For `genmeta update`, the host selects an independent upgrade
+against installed versions. The CLI submits the observed default with the target
+version. An explicit update version must be newer. A stale or rejected update
+stops without retrying the ordinary installation API.
+Earlier hosts keep their original installation protocol.
 Successful output is JSON on stdout; progress and diagnostics go to stderr.
 Package output abbreviates identities as `alice.smith~` and package IDs as
 `alice.smith~/workspace`; the legacy `std.dhttp.net` publisher appears as `std/workspace`.
@@ -322,12 +325,11 @@ continues to control debug logging independently.
 
 `install` installs missing packages and changes versions using the registered
 author. Pishoo checks same-version installs and repairs failed packages or
-dependencies when needed. `update` requires an installed package, stays with its
-current publisher, and selects the latest published version unless `--version`
-is given.
-The CLI checks these conditions before using the existing store installation API;
-the preflight is not an atomic compare-and-swap with concurrent administrators.
-Exact dependency/publisher checks and per-package transactions remain on the host.
+dependencies when needed. `update` requires an installed package and retains
+its publisher. On Pishoo 0.9.5 and later, the host recommends the newest version
+that works with the installed dependencies. It checks the observed default again
+when committing. With no candidate the CLI returns `updated: false`. Earlier hosts
+use their existing store installation protocol.
 
 `jade create PATH` generates a fullstack project by default. `--template` selects
 static, web, api or fullstack source files, and `--name` separates the package name

@@ -45,7 +45,7 @@ enum Options {
 
 #[derive(clap::Subcommand, Debug, Clone)]
 enum PackageCommand {
-    /// Install or upgrade a published package and its exact dependencies
+    /// Install a published package and resolve missing dependencies
     #[command(
         disable_version_flag = true,
         after_help = "Bare package names keep the installed author, or select the unique matching package in the store for a first installation. If multiple authors publish the same name, specify AUTHOR/NAME. Pishoo checks the requested version and can repair failed packages or dependencies when installing the same version."
@@ -66,7 +66,7 @@ enum PackageCommand {
         /// Local identity hosting the packages (defaults to the configured identity)
         #[arg(short, long)]
         id: Option<String>,
-        /// Exact release version (defaults to the latest published version)
+        /// Exact release version (default: latest release compatible with the host)
         #[arg(long, value_name = "MAJOR.MINOR.PATCH")]
         version: Option<String>,
     },
@@ -78,7 +78,7 @@ enum PackageCommand {
         /// Local identity hosting the packages (defaults to the configured identity)
         #[arg(short, long)]
         id: Option<String>,
-        /// Exact release version (defaults to the latest published version)
+        /// Exact target version (Pishoo 0.9.5+ defaults to the newest independent upgrade)
         #[arg(long, value_name = "MAJOR.MINOR.PATCH")]
         version: Option<String>,
     },

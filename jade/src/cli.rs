@@ -229,7 +229,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-pishoo-sdk = {{ version = "=0.1.0-preview.2", git = "https://github.com/genmeta/pishoo.git", rev = "daa6cde34dcabd642136ce662945bdaebb830e0f" }}
+pishoo-sdk = "=0.2.0"
 wasip2 = "=1.0.4"
 serde_json = "1"
 "#
