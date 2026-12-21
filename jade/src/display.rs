@@ -91,15 +91,32 @@ pub(super) fn success(command: &str, machine: bool, verbose: bool, result: Value
         let envelope =
             json!({"schema_version":1,"command":command,"status":"ok","result":output(result)});
         writeln!(stdout, "{envelope}")?;
-    } else if command == "run" {
+    } else if command == "undeploy" {
         writeln!(
             stdout,
-            "Stopped watching; {}. Test data retained.",
-            if result["removed"] == true {
-                "development App/API removed"
-            } else {
-                "no owned development files to remove"
-            }
+            "Undeployed {} v{} from {} as {}. Data and dependencies retained.",
+            package_id(result["id"].as_str().unwrap_or_default()),
+            result["version"].as_str().unwrap_or_default(),
+            identity(result["host"].as_str().unwrap_or_default()),
+            identity(result["identity"].as_str().unwrap_or_default())
+        )?;
+    } else if command == "deploy" {
+        writeln!(
+            stdout,
+            "Deployed {} v{} to {} as {}",
+            package_id(result["id"].as_str().unwrap_or_default()),
+            result["version"].as_str().unwrap_or_default(),
+            identity(result["host"].as_str().unwrap_or_default()),
+            identity(result["identity"].as_str().unwrap_or_default())
+        )?;
+        if let Some(deps) = result["dependencies"].as_array() {
+            writeln!(stdout, "Local dependencies: {}", deps.len())?;
+        }
+        writeln!(stdout, "File:           {}", path(&result["file"]))?;
+        writeln!(
+            stdout,
+            "Package SHA256: {}",
+            result["package_sha256"].as_str().unwrap_or_default()
         )?;
     } else if command == "create" {
         let project = path(&result["path"]);
@@ -109,6 +126,7 @@ pub(super) fn success(command: &str, machine: bool, verbose: bool, result: Value
             result["name"].as_str().unwrap_or_default(),
             project
         )?;
+        writeln!(stdout, "Deploy: jade deploy --path {}", argument(&project))?;
         writeln!(stdout, "Build: jade build {}", argument(&project))?;
     } else if command == "publish" && !verbose {
         let outcome = if result["outcome"] == "already-published" {
@@ -177,7 +195,7 @@ pub(super) fn success(command: &str, machine: bool, verbose: bool, result: Value
 pub(super) fn failure(command: Option<&str>, machine: bool, error: &Error) -> ExitCode {
     if machine {
         let mut envelope = json!({"schema_version":1,"command":command,"status":"error","error":output(error.json())});
-        if error.code == "E_PUBLISH_OUTCOME_UNKNOWN" {
+        if matches!(error.code, "E_PUBLISH_OUTCOME_UNKNOWN" | "E_DEPLOY_UNKNOWN") {
             envelope["result"] = json!({"outcome":"unknown"});
         }
         let _ = writeln!(std::io::stdout().lock(), "{envelope}");

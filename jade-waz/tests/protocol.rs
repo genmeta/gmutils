@@ -143,3 +143,20 @@ mod packages {
         assert!(sign_v2(files, &certs, |_| panic!("must not sign twice")).is_err());
     }
 }
+
+#[cfg(feature = "archive")]
+#[test]
+fn deployment_batch_has_exact_bounded_frames() {
+    use jade_waz::deploy::{MAX_PACKAGES, append, split};
+    let mut batch = vec![];
+    append(&mut batch, b"root").unwrap();
+    assert!(split(&batch).is_err());
+    append(&mut batch, b"lib").unwrap();
+    assert_eq!(split(&batch).unwrap(), [b"root".as_slice(), b"lib"]);
+    for n in 0..batch.len() {
+        assert!(split(&batch[..n]).is_err());
+    }
+    assert!(split(&[0; 8]).is_err());
+    assert!(split(&[255; 4]).is_err());
+    assert!(split(&[0, 0, 0, 1, 1].repeat(MAX_PACKAGES + 1)).is_err());
+}

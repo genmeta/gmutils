@@ -12,13 +12,13 @@ use tracing_subscriber::{
 
 mod archive;
 mod cli;
+mod deploy;
 mod display;
 mod error;
 mod identity;
 mod pack;
 mod package;
 mod project;
-mod run;
 mod upload;
 
 #[cfg(test)]
@@ -68,7 +68,9 @@ async fn main() -> ExitCode {
                 .take_while(|arg| *arg != "--")
                 .filter_map(|arg| arg.to_str())
                 .find(|arg| !arg.starts_with('-'))
-                .filter(|arg| matches!(*arg, "create" | "build" | "publish" | "run"));
+                .filter(|arg| {
+                    matches!(*arg, "create" | "build" | "publish" | "deploy" | "undeploy")
+                });
             return display::failure(command, json, &error::Error::new("E_USAGE", error));
         }
     };
@@ -95,13 +97,9 @@ async fn main() -> ExitCode {
         )
         .init();
     let command = cli.options.name();
-    let result = if command == "run" {
-        cli::run(cli.options, cli.json).await
-    } else {
-        tokio::select! {
-            result = cli::run(cli.options, cli.json) => result,
-            _ = tokio::signal::ctrl_c() => Err(error::Error::new("E_CANCELLED", "Command cancelled")),
-        }
+    let result = tokio::select! {
+        result = cli::run(cli.options, cli.json) => result,
+        _ = tokio::signal::ctrl_c() => Err(error::Error::new("E_CANCELLED", "Command cancelled")),
     };
     match result {
         Ok(value) => match display::success(command, cli.json, cli.verb, value) {

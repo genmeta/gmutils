@@ -374,6 +374,14 @@ async fn read_response(
     content_type: &str,
 ) -> Result<http::Response<Vec<u8>>, Whatever> {
     verify_store(&response)?;
+    read_bounded_response(response, limit, content_type).await
+}
+
+pub(super) async fn read_bounded_response(
+    response: http::Response<dhttp::Body>,
+    limit: usize,
+    content_type: &str,
+) -> Result<http::Response<Vec<u8>>, Whatever> {
     let (parts, mut body) = response.into_parts();
     if matches!(parts.status, StatusCode::OK | StatusCode::CREATED)
         && !parts
@@ -383,7 +391,7 @@ async fn read_response(
             .and_then(|v| v.split(';').next())
             .is_some_and(|v| v.trim().eq_ignore_ascii_case(content_type))
     {
-        whatever!("unexpected store response Content-Type");
+        whatever!("unexpected response Content-Type");
     }
     if let Some(length) = parts.headers.get(header::CONTENT_LENGTH) {
         let length = length
@@ -392,27 +400,27 @@ async fn read_response(
             .and_then(|v| v.parse::<u64>().ok())
             .whatever_context("invalid response Content-Length")?;
         if length > limit as u64 {
-            whatever!("store response exceeds its size limit");
+            whatever!("response exceeds its size limit");
         }
     }
     let mut bytes = Vec::new();
     while let Some(frame) = body.frame().await {
         let frame = frame
             .map_err(|e| std::io::Error::other(e.to_string()))
-            .whatever_context("failed to read store response")?;
+            .whatever_context("failed to read response")?;
         let data = frame
             .into_data()
             .map_err(|_| std::io::Error::other("unsupported response trailers"))
-            .whatever_context("store response trailers are unsupported")?;
+            .whatever_context("response trailers are unsupported")?;
         if data.len() > limit.saturating_sub(bytes.len()) {
-            whatever!("store response exceeds its size limit");
+            whatever!("response exceeds its size limit");
         }
         bytes.extend_from_slice(&data);
     }
     if let Some(length) = parts.headers.get(header::CONTENT_LENGTH)
         && length.to_str().ok().and_then(|v| v.parse::<usize>().ok()) != Some(bytes.len())
     {
-        whatever!("store response length differs from Content-Length");
+        whatever!("response length differs from Content-Length");
     }
     Ok(http::Response::from_parts(parts, bytes))
 }

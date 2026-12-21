@@ -4,5 +4,7 @@ pub mod archive;
 #[cfg(feature = "certificates")]
 pub mod certificates;
 #[cfg(feature = "archive")]
+pub mod deploy;
+#[cfg(feature = "archive")]
 pub mod signing;
 pub mod version;

@@ -1,6 +1,6 @@
 [package]
 name = "jade"
-description = "Create, build, sign and publish Pishoo packages"
+description = "Create, build, deploy and publish Pishoo packages"
 version = "0.1.4"
 edition.workspace = true
 license.workspace = true

@@ -1,4 +1,4 @@
-当前身份选择及发布引导以 [README](README.md) 和 [REFERENCE](REFERENCE.md) 为准：Jade 已移除 --id；run/build 统一使用 package.author，未配置时使用默认名字的 dev 子名字；两者都没有则报错，不硬编码兜底名字。publish 使用已有包作者，不重新构建；以下为首轮实施记录。
+当前命令和身份选择规则以 [README](README.md) 和 [REFERENCE](REFERENCE.md) 为准。
 
 # Jade 实施规划
 
@@ -6,7 +6,7 @@
 
 ## 1. 目标与边界
 
-Jade 完成三件事：准备项目、生成签名包、发布指定包。首轮支持静态页面、通过 npm/pnpm/Bun 构建的静态前端，以及 Rust HTTP API。后端源码先支持 Rust，由 Jade 内置构建；已有 Component 也可直接打包。
+Jade 负责创建项目、构建 WAZ、部署与撤下开发包，以及签名发布。支持静态页面、通过 npm/pnpm/Bun 构建的前端、Rust HTTP API 和预编译 Component。
 
 源码编译复用项目原生工具链，身份与凭据复用 DHTTP，安装和运行端管理由 genmeta 提供。Jade 负责连接这些已有能力，完成校验、封装、签名和上传。
 
@@ -23,7 +23,8 @@ jade publish build/hello-0.1.0.waz
 | 命令 | 职责与选项 |
 | --- | --- |
 | `jade create PATH` | 创建新项目；`--name NAME` 指定包短名称，默认取目录名；`--template TEMPLATE` 选择初始文件，默认 fullstack（前端和后端 API） |
-| `jade run [PATH]` | 使用配置作者或默认开发身份构建并监听本地项目，`--fresh` 归档旧测试数据 |
+| `jade deploy [TARGET] [--id NAME] [--path PATH]` | 构建并持久安装项目及其本地依赖 |
+| `jade undeploy [TARGET] [--id NAME] [--path PATH]` | 使用应用部署权限集合中的 DELETE 授权撤下对应开发版本，保留数据和依赖 |
 | `jade build [PATH]` | 构建、校验并生成未签名包；使用配置作者或默认开发身份，`-o/--output FILE` 指定包文件，`--overwrite` 允许替换显式指定的已有普通文件 |
 | `jade publish [PATH 或 FILE]` | 对已有快照签名并上传，已签名包验签后原样上传；使用包内作者对应的凭据，不重新构建 |
 
@@ -39,9 +40,9 @@ create 提供 static、web、api、fullstack 四个初始文件预设；默认�
 
 包标识由规范作者身份和包短名称组成，例如 `alice.smith.dhttp.net/hello`。配置和命令中的 `alice.smith` 会规范化为完整名称，终端可展示为 `alice.smith~`。
 
-run/build 统一使用 `package.author`，未配置时选择全局默认主名字的 dev 子名字；默认已是开发子名字则原样使用。两者都没有时返回 `E_IDENTITY_REQUIRED`，不扫描凭据或硬编码兜底名字。Jade 不接受 `--id`。
+构建和部署使用 `package.author`，未配置时选择默认身份的 dev 子名字。如果默认身份已经是开发子名字就原样使用。两者都没有时返回 `E_IDENTITY_REQUIRED`。
 
-build 不要求凭据，把作者写入 WAZ，不回写 jade.toml。run 使用同名身份的普通凭据，本地快照不修改正式 WAZ。访问者身份由客户端独立选择。
+build 无需凭据，把作者写入 WAZ，不回写 jade.toml。deploy 和 undeploy 通过 `--id` 选择调用者。访问者身份由客户端独立选择。
 
 publish 从已有包中取得作者和 owner，直接读取匹配凭据。项目配置作者必须与包作者一致，全局默认身份改变不影响已有包。缺包时交互准备配置作者或默认开发身份的凭据，再提示显式 build、审阅、publish；JSON 和非交互模式不启动设置或下单。
 

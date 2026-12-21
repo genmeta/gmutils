@@ -90,6 +90,14 @@ pub(crate) async fn inspect_package(bytes: &[u8]) -> crate::error::Result<Value>
 
 /// Validate build artifacts independently of publication credentials.
 pub(crate) async fn inspect_contents(bytes: &[u8]) -> crate::error::Result<Value> {
+    inspect_build(bytes, false)
+}
+
+pub(crate) fn inspect_unsigned(bytes: &[u8]) -> crate::error::Result<Value> {
+    inspect_build(bytes, true)
+}
+
+fn inspect_build(bytes: &[u8], unsigned_only: bool) -> crate::error::Result<Value> {
     use crate::error::Error;
     (|| -> Result<Value, Box<dyn std::error::Error>> {
         let files = crate::archive::waz_read(bytes)
@@ -99,6 +107,9 @@ pub(crate) async fn inspect_contents(bytes: &[u8]) -> crate::error::Result<Value
         crate::archive::waz_layout(&files, &document)
             .map_err(|error| -> Box<dyn std::error::Error> { error })?;
         if document.get("signature").is_some() {
+            if unsigned_only {
+                return Err("Deploy requires an unsigned WAZ from jade build".into());
+            }
             crate::archive::waz_signature(&files)
                 .map_err(|error| -> Box<dyn std::error::Error> { error })?;
         }
@@ -208,7 +219,7 @@ fn verify_signature(bytes: &[u8], author: &str) -> Result<(), Whatever> {
     Ok(())
 }
 
-pub(super) use jade_waz::version::{host_requirement, release_version as valid_version};
+pub(super) use jade_waz::version::release_version as valid_version;
 
 pub(crate) fn version_path(metadata: &Value) -> Result<String, Whatever> {
     let author = text(metadata, "author")?;

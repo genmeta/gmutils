@@ -14,9 +14,22 @@ pub(super) async fn run(
     requested_output: Option<PathBuf>,
     overwrite: bool,
 ) -> crate::error::Result<Value> {
+    build(path, requested_output, overwrite, None)
+        .await
+        .map(|(result, _)| result)
+}
+
+/// Keep the exact validated snapshot for deploy even if another process replaces the output.
+pub(super) async fn build(
+    path: PathBuf,
+    requested_output: Option<PathBuf>,
+    overwrite: bool,
+    inherited_author: Option<&str>,
+) -> crate::error::Result<(Value, Vec<u8>)> {
     use crate::error::Error;
     let (project, config) = crate::project::read(&path)?;
-    let author = crate::identity::select(config.package.author.as_deref()).await?;
+    let author =
+        crate::identity::select(config.package.author.as_deref().or(inherited_author)).await?;
     let id = format!("{author}/{}", config.package.name);
     let name = &config.package.name;
     let version = &config.package.version;
@@ -123,15 +136,16 @@ pub(super) async fn run(
     }
     #[cfg(unix)]
     std::fs::File::open(&parent)?.sync_all()?;
-    Ok(
+    Ok((
         json!({"id":id,"version":version,"file":output,"size":bytes.len(),
         "package_sha256":crate::package::digest(&bytes),
         "payload_sha256":crate::package::payload_digest(&bytes).map_err(|e|Error::new("E_INTERNAL",e))?}),
-    )
+        bytes,
+    ))
 }
 
 /// Shared source build and immutable file collection; no credential access or signing.
-pub(crate) async fn build_files(
+async fn build_files(
     project: &Path,
     config: &crate::project::Manifest,
     author: &str,
@@ -271,8 +285,7 @@ pub(crate) async fn build_files(
     Ok(files)
 }
 
-// The same signed component is used by local runs and WAZ builds. Older
-// libraries may already have one declaration in a nested core module.
+// Older libraries may already declare compatibility in a nested core module.
 fn embed_compat(backend: &mut Vec<u8>, declared: Option<&str>, version: &str) -> Result<()> {
     const NAME: &str = "pishoo:db-lib-versions";
     let mut found = false;

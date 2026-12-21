@@ -31,7 +31,7 @@ Available commands:
 | `genmeta nslookup` | Resolve DDns names and discover reachable DHttp addresses. |
 | `genmeta discover` | Discover nearby DHttp endpoints over mDNS. |
 | `genmeta doctor` | Diagnose NAT and network connectivity. |
-| `jade create/run/build/publish` | Create projects, watch local development, build unsigned WAZ snapshots, then sign and publish. |
+| `jade create/build/deploy/undeploy/publish` | Create projects, build WAZs, deploy or remove development releases, and publish signed packages. |
 | `genmeta install/update/uninstall` | Manage installed packages; query with `install --list` or `install --info`. |
 
 See [Pishoo command validation](docs/pishoo-validation.md) for the running-host acceptance matrix and release follow-up checks.
@@ -184,7 +184,7 @@ request/response output is independent of debug logging.
 `jade build PATH` reads `jade.toml`, runs native frontend or Rust API builds when
 needed, and writes an unsigned package locally. Static resources and prebuilt
 Components use the same command. A running Pishoo service is not required.
-The default output is `build/NAME-VERSION.waz`. Run and build use `package.author`,
+The default output is `build/NAME-VERSION.waz`. Build and deploy use `package.author`,
 otherwise the default identity's development child; if neither is configured,
 Jade asks you to configure an identity. Short and full author names are equivalent,
 and configured names never gain or lose `dev.`. Build records the author in the
@@ -274,11 +274,10 @@ requests, including requests on existing HTTP keep-alive connections.
 ## Package management
 
 Project creation, builds and publication use the independent [Jade project](jade/README.md)
-and its `jade` executable. `jade run` builds and watches local projects using
-ordinary identity credentials; no developer subscription is needed. Run and build
-use `package.author`, or the default name's development child when no author is
-configured. Configure one of these sources before running or building; Jade has
-no `--id` option or hardcoded fallback identity. `jade publish` guides developer
+and its `jade` executable. Use `jade deploy` to install a persistent development
+build or `jade undeploy` to remove that release and retain data and dependencies.
+Both accept `TARGET --id CALLER` for a remote identity that granted deployment
+access. Only the caller needs local credentials. `jade publish` guides developer
 certificate application when needed; `genmeta identity renew NAME` renews an installed developer identity. The gmutils Debian and Homebrew packages install both `genmeta`
 and `jade`. For a source installation, use `cargo install --path jade --locked`
 from this checkout. Installation, updates, queries and removal use `genmeta`.
@@ -334,7 +333,7 @@ Exact dependency/publisher checks and per-package transactions remain on the hos
 static, web, api or fullstack source files, and `--name` separates the package name
 from its folder.
 The API and fullstack starters implement GET `/whoami`, returning the verified
-visitor’s name. Generated READMEs describe local run, build and publication.
+visitor’s name. Generated READMEs describe deployment, removal, builds and publication.
 
 `jade build [PATH]` accepts a directory or Jade configuration file. Frontend and
 backend sources are discovered automatically; `jade.toml` needs no path sections.
