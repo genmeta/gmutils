@@ -643,16 +643,15 @@ fn validate_installed(value: &Value, target: Option<&str>, host: &str) -> Result
     Ok(())
 }
 
-async fn remove(
+async fn remove_whole(
     endpoint: &dhttp::Endpoint,
     owner: &OwnerHash,
     pin: &HostVersion,
-    package: &Value,
-) -> Result<Value, Whatever> {
+    id: &str,
+) -> Result<(), Whatever> {
     let host = endpoint
         .name()
         .whatever_context("Selected endpoint has no identity")?;
-    let id = package["id"].as_str().unwrap();
     let path = host_package_path(id);
     // The host checks the full identity again; a replacement author must
     // never be deleted just because it occupies the same short name.
@@ -682,7 +681,7 @@ async fn remove(
         !has_content_type && bytes.is_empty(),
         "Invalid removal receipt: expected an empty 204 without Content-Type"
     );
-    Ok(json!({"id":id,"identity":host,"removed":true,"data_retained":true}))
+    Ok(())
 }
 
 fn choose_release_target<'a>(
@@ -817,87 +816,21 @@ async fn install_selected(
     wait_for_install(install(endpoint, owner, pin, release)).await
 }
 
-/// Collect the strongly connected component containing the selected package.
-fn removal_cycle(items: &[Value], selected: &str) -> Result<Vec<String>, Whatever> {
-    use std::collections::{BTreeMap, BTreeSet};
-
-    let mut ids = BTreeMap::new();
-    let mut outgoing = BTreeMap::new();
-    let mut incoming = BTreeMap::<&str, Vec<&str>>::new();
-    for item in items {
-        let id = item["id"].as_str().unwrap_or_default();
-        let name = package_name(id);
-        ensure_whatever!(
-            ids.insert(name, id).is_none(),
-            "Duplicate package name in installed catalog"
-        );
-        let dependencies = item["dependencies"]
-            .as_array()
-            .whatever_context("Missing dependencies in installed package catalog")?;
-        let mut edges = Vec::with_capacity(dependencies.len());
-        for dependency in dependencies {
-            let dependency = dependency["name"]
-                .as_str()
-                .filter(|name| valid_name(name))
-                .whatever_context("Invalid dependency name in installed package catalog")?;
-            edges.push(dependency);
-            incoming.entry(dependency).or_default().push(name);
-        }
-        outgoing.insert(name, edges);
-    }
-    let name = package_name(selected);
+pub(super) async fn uninstall(
+    targets: Vec<String>,
+    id: Option<String>,
+    version: Option<String>,
+) -> Result<(), Whatever> {
     ensure_whatever!(
-        ids.get(name) == Some(&selected),
-        "Installed package changed while reading its dependencies; no package was changed"
+        version.is_none() || targets.len() == 1,
+        "--version requires exactly one package"
     );
-
-    fn reachable<'a>(node: &'a str, edges: &BTreeMap<&'a str, Vec<&'a str>>) -> BTreeSet<&'a str> {
-        let mut seen = BTreeSet::new();
-        let mut pending = vec![node];
-        while let Some(node) = pending.pop() {
-            if seen.insert(node)
-                && let Some(adjacent) = edges.get(node)
-            {
-                pending.extend(adjacent);
-            }
-        }
-        seen
-    }
-
-    let forward = reachable(name, &outgoing);
-    let reverse = reachable(name, &incoming);
-    let component = forward
-        .intersection(&reverse)
-        .copied()
-        .collect::<BTreeSet<_>>();
-    if component.len() < 2 {
-        return Ok(Vec::new());
-    }
-    if component.iter().any(|member| {
-        incoming
-            .get(member)
-            .into_iter()
-            .flatten()
-            .any(|depender| !component.contains(depender))
-    }) {
-        whatever!(
-            "The dependency cycle for {} is required by another installed package; no package was changed",
-            display::package_id(selected)
-        );
-    }
-    Ok(component
-        .into_iter()
-        .map(|name| ids[name].to_owned())
-        .collect())
-}
-
-pub(super) async fn uninstall(targets: Vec<String>, id: Option<String>) -> Result<(), Whatever> {
     let targets = targets
         .into_iter()
         .map(|target| normalize_target(&target))
         .collect::<Vec<_>>();
     for target in &targets {
-        validate_input(target, None)?;
+        validate_input(target, version.as_deref())?;
     }
     let home = DhttpHome::load(HomeScope::User)
         .whatever_context("Failed to load the identity home; configure an identity or use --id")?;
@@ -906,70 +839,86 @@ pub(super) async fn uninstall(targets: Vec<String>, id: Option<String>) -> Resul
     let endpoint = genmeta_identity::endpoint::load_with_ocsp(profile.path()).await
         .whatever_context("Selected identity credentials are incomplete or invalid; configure an identity or use --id")?;
     let owner = local_owner(&endpoint)?;
-    uninstall_packages(&endpoint, &owner, &targets).await
+    let output = uninstall_packages(&endpoint, &owner, &targets, version.as_deref()).await?;
+    println!("{output}");
+    Ok(())
 }
 
 async fn uninstall_packages(
     endpoint: &dhttp::Endpoint,
     owner: &OwnerHash,
     targets: &[String],
-) -> Result<(), Whatever> {
-    let (items, pin) = package_list(endpoint, owner).await?;
-    let mut selected = Vec::new();
+    version: Option<&str>,
+) -> Result<String, Whatever> {
+    let (_, pin) = package_list(endpoint, owner).await?;
+    ensure_whatever!(
+        version.is_none() || pin.selector().is_some(),
+        "Removing one release requires Pishoo 0.9.5 or later; no package was changed"
+    );
+    let mut ids = Vec::with_capacity(targets.len());
     for target in targets {
         let Some(current) = catalog(endpoint, owner, &pin, target, true, false).await? else {
             whatever!("Package {} is not installed", display::package_id(target));
         };
-        selected.push(current);
+        ids.push(current["id"].as_str().unwrap().to_owned());
     }
-    let mut batch = selected
-        .iter()
-        .map(|item| item["id"].as_str().unwrap().to_owned())
-        .collect::<Vec<_>>();
-    if let [only] = batch.as_slice() {
-        let cycle = removal_cycle(items.as_array().unwrap(), only)?;
-        if cycle.is_empty() {
-            let output = tokio::time::timeout(
-                RESOLUTION_TIMEOUT,
-                remove(endpoint, owner, &pin, &selected[0]),
-            )
-            .await
-            .whatever_context("Removal timed out; query the catalog before retrying")??;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&display::package_output(output))
-                    .whatever_context("Cannot encode package result")?
+    // The host checks all retained releases under its identity lock. A cycle
+    // in the default catalog never authorizes removing additional packages.
+    if let [id] = ids.as_slice() {
+        let host = endpoint
+            .name()
+            .whatever_context("Selected endpoint has no identity")?;
+        let mut output = json!({"id":id,"identity":host,"removed":true,"data_retained":true});
+        if let Some(version) = version {
+            ensure_whatever!(
+                qualified(id),
+                "Version removal requires a full installed package ID"
             );
-            return Ok(());
+            remove_targets(endpoint, owner, &pin, json!([{"id":id,"version":version}])).await?;
+            output["version"] = version.into();
+        } else {
+            tokio::time::timeout(RESOLUTION_TIMEOUT, remove_whole(endpoint, owner, &pin, id))
+                .await
+                .whatever_context("Removal timed out; query the catalog before retrying")??;
         }
-        batch = cycle;
+        return serde_json::to_string_pretty(&display::package_output(output))
+            .whatever_context("Cannot encode package result");
     }
+    ensure_whatever!(version.is_none(), "--version requires exactly one package");
     ensure_whatever!(
-        (1..=100).contains(&batch.len()),
+        (1..=100).contains(&ids.len()),
         "Batch removal requires 1 to 100 packages"
     );
-    let distinct = batch.iter().collect::<std::collections::BTreeSet<_>>();
     ensure_whatever!(
-        distinct.len() == batch.len(),
+        ids.iter().collect::<BTreeSet<_>>().len() == ids.len(),
         "Duplicate package requested; no package was changed"
     );
-    let body = serde_json::to_vec(&json!({"packages": &batch}))
+    remove_targets(endpoint, owner, &pin, json!(&ids)).await?;
+    let names = ids
+        .iter()
+        .map(|id| display::package_id(id))
+        .collect::<Vec<_>>();
+    Ok(format!("Uninstalled {}", names.join(", ")))
+}
+
+async fn remove_targets(
+    endpoint: &dhttp::Endpoint,
+    owner: &OwnerHash,
+    pin: &HostVersion,
+    packages: Value,
+) -> Result<(), Whatever> {
+    let body = serde_json::to_vec(&json!({"packages": packages}))
         .whatever_context("Cannot encode package removal")?;
     host_exchange(
         endpoint,
         owner,
-        &pin,
+        pin,
         http::Method::DELETE,
         "/std/sys/pkg",
         body,
         "application/json",
     )
     .await?;
-    let output = batch
-        .iter()
-        .map(|id| display::package_id(id))
-        .collect::<Vec<_>>();
-    println!("Uninstalled {}", output.join(", "));
     Ok(())
 }
 

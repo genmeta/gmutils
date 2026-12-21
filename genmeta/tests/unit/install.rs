@@ -397,13 +397,28 @@ fn package_cli_is_top_level_and_has_no_app_or_lib_selection() {
     assert!(
         matches!(parsed, Options::Package(PackageCommand::Uninstall { targets, .. }) if targets == ["std/comm/group", "std/comm/message"])
     );
+    let single = Options::try_parse_from([
+        "genmeta",
+        "uninstall",
+        "std/demo/message",
+        "--version",
+        "0.3.17",
+        "--id",
+        "alice",
+    ])
+    .unwrap();
+    assert!(matches!(single,
+        Options::Package(PackageCommand::Uninstall { targets, id: Some(id), version: Some(version) })
+        if targets == ["std/demo/message"] && id == "alice" && version == "0.3.17"
+    ));
     assert!(Options::try_parse_from(["genmeta", "install", "--list"]).is_ok());
     assert!(Options::try_parse_from(["genmeta", "install", "--info", "workspace"]).is_ok());
     for args in [
         vec!["genmeta", "package", "install", "workspace"],
         vec!["genmeta", "install"],
         vec!["genmeta", "install", "workspace", "--file", "workspace.waz"],
-        vec!["genmeta", "uninstall", "workspace", "--version", "1.0.0"],
+        vec!["genmeta", "uninstall", "workspace", "--version"],
+        vec!["genmeta", "uninstall", "--version", "1.0.0"],
     ] {
         assert!(Options::try_parse_from(args).is_err());
     }
@@ -682,13 +697,16 @@ async fn host_api_commands_authenticate_and_preserve_methods_bodies_and_errors()
         .unwrap(),
     );
     let requests = Arc::new(Mutex::new(Vec::new()));
+    let legacy_host = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let listening = endpoint
         .listen(
             dhttp::Scope::Loopback.into(),
             tower::service_fn({
                 let requests = requests.clone();
+                let legacy_host = legacy_host.clone();
                 move |request: http::Request<dhttp::Body>| {
                     let requests = requests.clone();
+                    let legacy = legacy_host.load(std::sync::atomic::Ordering::Relaxed);
                     async move {
                         let peer = request
                             .extensions()
@@ -711,6 +729,7 @@ async fn host_api_commands_authenticate_and_preserve_methods_bodies_and_errors()
                         if path == "/std/sys/pkg/demo" && method == http::Method::DELETE {
                             assert_eq!(request.headers()["expected-package-id"], "alice.dhttp.net/demo");
                         }
+                        let expected_id = request.headers().get("expected-package-id").cloned();
                         let bytes = request.into_body().collect().await?.to_bytes();
                         requests
                             .lock()
@@ -734,11 +753,29 @@ async fn host_api_commands_authenticate_and_preserve_methods_bodies_and_errors()
                             }
                         } else if path == "/std/sys/pkg" {
                             assert_eq!(method, http::Method::DELETE);
-                            assert_eq!(
-                                serde_json::from_slice::<Value>(&bytes).unwrap(),
-                                json!({"packages":["alice.dhttp.net/one","bob.dhttp.net/tools/two"]})
-                            );
-                            (StatusCode::NO_CONTENT, Value::Null)
+                            let input: Value = serde_json::from_slice(&bytes).unwrap();
+                            if input["packages"][0].is_object() {
+                                let version = input["packages"][0]["version"].as_str().unwrap();
+                                assert_eq!(input, json!({"packages":[{"id":"alice.dhttp.net/std/demo/message","version":version}]}));
+                                match version {
+                                    "0.3.16" => (StatusCode::NO_CONTENT, Value::Null),
+                                    "0.3.17" => (StatusCode::CONFLICT, json!({"error":"package_in_use","message":"required by Group"})),
+                                    "0.3.99" => (StatusCode::NOT_FOUND, json!({"error":"not_found","message":"no such release"})),
+                                    _ => panic!("unexpected release {version}"),
+                                }
+                            } else {
+                                assert_eq!(input,json!({"packages":["alice.dhttp.net/one","bob.dhttp.net/tools/two"]}));
+                                (StatusCode::NO_CONTENT, Value::Null)
+                            }
+                        } else if path == "/std/sys/pkg/std/demo/message" {
+                            if method == http::Method::DELETE {
+                                assert!(bytes.is_empty());
+                                assert_eq!(expected_id.unwrap(), "alice.dhttp.net/std/demo/message");
+                                (StatusCode::CONFLICT,json!({"error":"package_in_use","message":"required by Group"}))
+                            } else {
+                                assert_eq!(method,http::Method::GET);
+                                (StatusCode::OK,json!({"id":"alice.dhttp.net/std/demo/message","version":"0.3.17"}))
+                            }
                         } else if let Some(id) = match path.as_str() {
                             "/std/sys/pkg/one" => Some("alice.dhttp.net/one"),
                             "/std/sys/pkg/tools/two" => Some("bob.dhttp.net/tools/two"),
@@ -755,7 +792,11 @@ async fn host_api_commands_authenticate_and_preserve_methods_bodies_and_errors()
                         } else if path == "/std/sys/pkg/list" {
                             assert_eq!(method, http::Method::GET);
                             assert!(bytes.is_empty());
-                            (StatusCode::OK, json!([{"id":"alice.dhttp.net/demo","author":"alice.dhttp.net","is_root":true,"version":"1.0.0","dependencies":[]}]))
+                            (StatusCode::OK, json!([
+                                {"id":"alice.dhttp.net/demo","author":"alice.dhttp.net","is_root":true,"version":"1.0.0","dependencies":[]},
+                                {"id":"alice.dhttp.net/std/demo/message","version":"0.3.17","dependencies":[{"name":"std/demo/group"}]},
+                                {"id":"alice.dhttp.net/std/demo/group","version":"0.1.12","dependencies":[{"name":"std/demo/message"}]}
+                            ]))
                         } else if path == "/std/sys/pkg/demo" {
                             assert!(bytes.is_empty());
                             if method == http::Method::DELETE {
@@ -783,8 +824,12 @@ async fn host_api_commands_authenticate_and_preserve_methods_bodies_and_errors()
                                                 .boxed_unsync();
                         let mut response = http::Response::builder()
                             .status(status)
-                            .header("server","pishoo/0.9.5")
-                            .header("package-id", "alice.dhttp.net/demo");
+                            .header("package-id", if path == "/std/sys/pkg/std/demo/message" { "alice.dhttp.net/std/demo/message" } else { "alice.dhttp.net/demo" });
+                        if legacy {
+                            response = response.header("pishoo-version","0.9.4");
+                        } else {
+                            response = response.header("server","pishoo/0.9.5");
+                        }
                         if status != StatusCode::NO_CONTENT {
                             response = response.header(header::CONTENT_TYPE, "application/json");
                         }
@@ -880,9 +925,15 @@ async fn host_api_commands_authenticate_and_preserve_methods_bodies_and_errors()
         display::package_output(success(&saved, &app, endpoint.name().unwrap()).unwrap())["entry_url"],
         "https://alice~/app/demo/"
     );
-    let removed = display::package_output(remove(&endpoint, &owner, &pin, &saved).await.unwrap());
+    let removed: Value = serde_json::from_str(
+        &uninstall_packages(&endpoint, &owner, &["demo".into()], None)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(removed["id"], "alice~/demo");
     assert_eq!(removed["identity"], "alice~");
+    assert!(removed.get("version").is_none());
     assert_eq!(removed["removed"], true);
     assert_eq!(removed["data_retained"], true);
     assert!(
@@ -909,7 +960,7 @@ async fn host_api_commands_authenticate_and_preserve_methods_bodies_and_errors()
         host_package_path("alice.dhttp.net/std/comm/demo"),
         "/std/sys/pkg/std/comm/demo"
     );
-    assert_eq!(requests.lock().unwrap().len(), 10);
+    assert_eq!(requests.lock().unwrap().len(), 12);
     let mut current = saved;
     // The host owns the decision even when the root looks healthy and
     // the only failed package is a transitive dependency.
@@ -926,22 +977,66 @@ async fn host_api_commands_authenticate_and_preserve_methods_bodies_and_errors()
         assert_eq!(receipt["version"], "1.0.0");
         assert!(receipt.get("unchanged").is_none());
     }
-    assert_eq!(requests.lock().unwrap().len(), 13);
+    assert_eq!(requests.lock().unwrap().len(), 15);
     let other = release("bob.dhttp.net", "demo", "app", "1.0.0");
     let error = install_selected(&endpoint, &owner, &pin, Some(&current), &other)
         .await
         .unwrap_err();
     assert!(report(error).contains("Package name conflict"));
-    assert_eq!(requests.lock().unwrap().len(), 13);
-    uninstall_packages(&endpoint, &owner, &["one".into(), "tools/two".into()])
+    assert_eq!(requests.lock().unwrap().len(), 15);
+    requests.lock().unwrap().clear();
+    uninstall_packages(&endpoint, &owner, &["one".into(), "tools/two".into()], None)
         .await
         .unwrap();
     {
         let calls = requests.lock().unwrap();
-        assert_eq!(calls.len(), 17);
-        assert_eq!(calls[16].0, http::Method::DELETE);
-        assert_eq!(calls[16].1, "/std/sys/pkg");
+        assert_eq!(calls.len(), 4);
+        assert_eq!(calls[3].0, http::Method::DELETE);
+        assert_eq!(calls[3].1, "/std/sys/pkg");
     }
+    let target = ["std/demo/message".to_owned()];
+    // A retained, non-default release is addressed by the requested version.
+    requests.lock().unwrap().clear();
+    let receipt: Value = serde_json::from_str(
+        &uninstall_packages(&endpoint, &owner, &target, Some("0.3.16"))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        receipt,
+        json!({"id":"alice~/std/demo/message","identity":"alice~","removed":true,"data_retained":true,"version":"0.3.16"})
+    );
+    let calls = std::mem::take(&mut *requests.lock().unwrap());
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[2].0, http::Method::DELETE);
+    assert_eq!(calls[2].1, "/std/sys/pkg");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&calls[2].2).unwrap(),
+        json!({"packages":[{"id":"alice.dhttp.net/std/demo/message","version":"0.3.16"}]})
+    );
+    for (version, path, reason) in [
+        (Some("0.3.17"), "/std/sys/pkg", "package_in_use"),
+        (Some("0.3.99"), "/std/sys/pkg", "not_found"),
+        (None, "/std/sys/pkg/std/demo/message", "package_in_use"),
+    ] {
+        let err = uninstall_packages(&endpoint, &owner, &target, version)
+            .await
+            .unwrap_err();
+        assert!(report(err).contains(reason));
+        let calls = std::mem::take(&mut *requests.lock().unwrap());
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[2].0, http::Method::DELETE);
+        assert_eq!(calls[2].1, path);
+    }
+    legacy_host.store(true, std::sync::atomic::Ordering::Relaxed);
+    let err = uninstall_packages(&endpoint, &owner, &target, Some("0.3.16"))
+        .await
+        .unwrap_err();
+    assert!(report(err).contains("0.9.5"));
+    let calls = std::mem::take(&mut *requests.lock().unwrap());
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].1, "/std/sys/pkg/list");
     drop(listening);
 }
 
@@ -1197,32 +1292,19 @@ async fn std_namespace_names_resolve_as_complete_store_names() {
     );
 }
 
-#[test]
-fn uninstall_uses_only_the_closed_component_of_the_selected_package() {
-    let group = "std/comm/group";
-    let message = "std/comm/message";
-    let profile = "std/profile";
-    let author = "dev.genmeta.tech.dhttp.net";
-    let fixture = |name, deps: &[&str]| json!({"id": format!("{author}/{name}"), "dependencies": deps.iter().map(|name| json!({"name":name})).collect::<Vec<_>>()});
-    let mut items = vec![
-        fixture(group, &[message, profile]),
-        fixture(message, &[group]),
-        fixture(profile, &[]),
-    ];
-    assert_eq!(
-        removal_cycle(&items, &format!("{author}/{group}")).unwrap(),
-        [format!("{author}/{group}"), format!("{author}/{message}"),]
-    );
-    assert!(
-        removal_cycle(&items, &format!("{author}/{profile}"))
-            .unwrap()
-            .is_empty()
-    );
-    assert!(removal_cycle(&items, "admin.dhttp.net/std/comm/group").is_err());
-
-    items.push(fixture("workspace", &[message]));
-    let error = removal_cycle(&items, &format!("{author}/{group}")).unwrap_err();
-    assert!(report(error).contains("required by another installed package"));
+#[tokio::test]
+async fn uninstall_rejects_ambiguous_or_invalid_versions_before_loading_credentials() {
+    let targets = vec!["std/demo/message".into(), "std/demo/group".into()];
+    let error = uninstall(targets, None, Some("0.3.17".into()))
+        .await
+        .unwrap_err();
+    assert!(report(error).contains("exactly one package"));
+    for version in ["", "0.3", "^0.3.17", "=0.3.17", "0.3.017", "*"] {
+        let error = uninstall(vec!["std/demo/message".into()], None, Some(version.into()))
+            .await
+            .unwrap_err();
+        assert!(report(error).contains("MAJOR.MINOR.PATCH"), "{version}");
+    }
 }
 
 #[test]

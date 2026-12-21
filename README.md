@@ -308,10 +308,13 @@ genmeta update workspace --id alice.smith
 genmeta install --list --id alice.smith
 genmeta install --list --verbose --id alice.smith
 genmeta install --info message --id alice.smith
+genmeta uninstall std/demo/message --version 0.3.17 --id alice.smith
 genmeta uninstall alice.smith.dhttp.net/message --id alice.smith
 ```
 
-Package identity is `author/name`; all management operations act on the entire package. A `.waz` is a standard WAZ v2 ZIP and may contain a backend, static pages, or both, with one version and signature. Markdown manuals travel with the release and README and CHANGELOG links are declared in `[docs]`. See the [WAZ format](jade/FORMAT.md). `install --list`, `install --info` and `uninstall` query the selected identity's Pishoo service. Full package IDs must match the installed publisher. Pass multiple package names to uninstall them atomically. Selecting one member of a dependency cycle uninstalls the whole cycle if no other installed package depends on it. Uninstall retains business data.
+Package identity is `author/name`. Each release keeps its App and Lib together. A `.waz` is a standard WAZ v2 ZIP and may contain a backend, static pages, or both, with one version and signature. Markdown manuals travel with the release and README and CHANGELOG links are declared in `[docs]`. See the [WAZ format](jade/FORMAT.md). `install --list`, `install --info` and `uninstall` query the selected identity's Pishoo service. Full package IDs must match the installed publisher.
+
+`genmeta uninstall NAME --version MAJOR.MINOR.PATCH` removes only the specified release on Pishoo 0.9.5 or later. The CLI stops before deletion on older hosts. Without `--version`, uninstall removes all installed versions of each named package. If a remaining dependency would break, Pishoo rejects the removal. For a cycle, name all packages you intend to remove together. Uninstall retains business data and access rules.
 
 `install --list` prints a compact table with name, author and version. Add
 `--verbose` (`-v`) for readable package details, dependencies and APIs;

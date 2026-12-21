@@ -52,7 +52,7 @@ genmeta --version
 | `jade publish` | 上传项目对应的已构建包或指定 WAZ，不隐式构建 | 包内作者的开发者上传凭据，商店可达 |
 | `genmeta install` | 安装商店中已发布的 App 或 Lib 及其精确依赖 | 本地身份的 Pishoo 已运行并启用，商店可达 |
 | `genmeta update` | 从原发布者更新已安装的包 | 同上，且包已安装 |
-| `genmeta uninstall` | 可原子卸载多个包或无外部依赖者的循环依赖组，保留数据 | 本地身份的 Pishoo 已运行并启用 |
+| `genmeta uninstall` | 卸载指定版本或明确列出的包，保留数据 | 本地身份的 Pishoo 已运行并启用 |
 | `genmeta install --list` | 列出已安装的 App、Lib | 同上 |
 | `genmeta install --info` | 查看已安装包及其精确依赖 | 同上 |
 | `genmeta version` | 查看主程序版本 | 无 |
@@ -493,11 +493,12 @@ publish 从已有构建读取实际作者。未签名包使用该身份正常 `s
 
 ## 包安装与管理：install、update、uninstall、list、info
 
-一个 WAZ 包可以包含 App 页面、Lib 后端或两者，安装、更新和卸载均作用于整个包，不使用 `--app`／`--lib` 参数。
+一个 WAZ 包可以包含 App 页面、Lib 后端或两者，同一版本的页面和后端一起安装、更新和卸载，不使用 `--app`／`--lib` 参数。
 
 ```sh
 genmeta install TARGET [--version MAJOR.MINOR.PATCH] [--id NAME]
 genmeta update TARGET [--version MAJOR.MINOR.PATCH] [--id NAME]
+genmeta uninstall TARGET --version MAJOR.MINOR.PATCH [--id NAME]
 genmeta uninstall TARGET... [--id NAME]
 genmeta install --list [--verbose] [--id NAME]
 genmeta install --info TARGET [--id NAME]
@@ -507,7 +508,7 @@ genmeta install --info TARGET [--id NAME]
 | --- | --- |
 | `install` | 未安装时安装，已安装时沿用登记作者，同版本由 Pishoo 检查并按需修复；默认选择最新已发布版本，`--version` 可切换到精确版本（含旧版），由 Pishoo 安装精确依赖 |
 | `update` | 要求包已安装，保持原发布者，默认选择最新版本，也可显式指定版本 |
-| `uninstall` | 卸载包但保留数据与依赖；若被其他 App/Lib 依赖，服务端会阻止并报告依赖者 |
+| `uninstall` | 带 `--version` 时仅移除一个包的指定版本。省略时移除所列包的全部版本。保留业务数据和权限规则 |
 | `list` | 查询所选身份服务上的已安装目录 |
 | `info` | 查询所选身份服务上的已安装包和精确依赖 |
 
@@ -526,12 +527,15 @@ genmeta install --list --verbose --id alice.smith
 genmeta install --info workspace --id alice.smith
 genmeta install --info message --id alice.smith
 genmeta update workspace --id alice.smith
+genmeta uninstall std/demo/message --version 0.3.17 --id alice.smith
 genmeta uninstall hello --id alice.smith
 ```
 
+按版本卸载要求 Pishoo 0.9.5 或更高版本。只能指定一个包和一个完整三段版本号。移除默认版后由剩余最高版本接替。宿主能力不明、版本不存在或依赖冲突时停止，不改成整包卸载。单包卸载不会自动移除其他包。若要一起移除互相依赖的包，明确列出所有目标，如 `genmeta uninstall std/demo/message std/demo/group`。
+
 安装和更新只接受商店已发布版本，不支持直接安装本地 `.waz`、URL 或匿名安装。所有命令均需本地身份凭据及其已启用、可达的 Pishoo；`list`、`info`、`uninstall` 查询的是身份服务，不是商店。
 
-安装、更新与卸载的成功结果以 JSON 写 stdout；`install --list` 显示紧凑表格，`--verbose` 和 `install --info` 显示可读的元数据、依赖与 API。进度和诊断写 stderr。含 App 的安装结果包含 `entry_url`。商店版本解析期限为 120 秒，安装请求最多等待 15 分钟。中断或超时可能意味着结果未知，CLI 不自动重试写操作；先检查已安装目录和服务日志。父包安装失败时，此前已安装的依赖会保留。
+安装、更新与单包卸载的成功结果以 JSON 写 stdout，多包卸载输出已卸载的包名。`install --list` 显示紧凑表格，`--verbose` 和 `install --info` 显示可读的元数据、依赖与 API。进度和诊断写 stderr。含 App 的安装结果包含 `entry_url`。商店版本解析期限为 120 秒，安装请求最多等待 15 分钟。中断或超时可能意味着结果未知，CLI 不自动重试写操作；先检查已安装目录和服务日志。父包安装失败时，此前已安装的依赖会保留。
 
 包管理输出中的身份使用 `alice.smith~`，包 ID 使用 `alice.smith~/hello`。新官方作者显示为 `dev.genmeta.tech~/workspace`；仅历史作者 `std.dhttp.net` 简写为 `std/workspace`。Jade 与 genmeta 使用相同的作者显示。应用入口显示为 `https://alice.smith~/app/workspace/`。
 
