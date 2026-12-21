@@ -3,7 +3,7 @@ use std::path::Path;
 
 use dhttp_identity::name::DhttpName;
 pub(crate) use jade_waz::archive::WAZ_LIMIT as PACKAGE_LIMIT;
-use jade_waz::signing;
+use jade_waz::{archive::Files, signing};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use snafu::{FromString, OptionExt, ResultExt, Whatever, whatever};
@@ -79,27 +79,27 @@ pub(crate) fn manifest_identity(document: &Value) -> Result<Value, Whatever> {
     Ok(result)
 }
 
-pub(crate) async fn inspect_package(bytes: &[u8]) -> crate::error::Result<Value> {
-    let metadata = inspect_contents(bytes).await?;
+pub(crate) fn inspect_package(bytes: &[u8]) -> crate::error::Result<Value> {
+    let (metadata, files) = inspect_build(bytes, false)?;
     let author =
         text(&metadata, "author").map_err(|e| crate::error::Error::new("E_PACKAGE_INVALID", e))?;
-    verify_signature(bytes, author)
+    verify_signature(&files, author)
         .map_err(|e| crate::error::Error::new("E_SIGNATURE_INVALID", e))?;
     Ok(metadata)
 }
 
 /// Validate build artifacts independently of publication credentials.
-pub(crate) async fn inspect_contents(bytes: &[u8]) -> crate::error::Result<Value> {
-    inspect_build(bytes, false)
+pub(crate) fn inspect_contents(bytes: &[u8]) -> crate::error::Result<Value> {
+    inspect_build(bytes, false).map(|(metadata, _)| metadata)
 }
 
 pub(crate) fn inspect_unsigned(bytes: &[u8]) -> crate::error::Result<Value> {
-    inspect_build(bytes, true)
+    inspect_build(bytes, true).map(|(metadata, _)| metadata)
 }
 
-fn inspect_build(bytes: &[u8], unsigned_only: bool) -> crate::error::Result<Value> {
+fn inspect_build(bytes: &[u8], unsigned_only: bool) -> crate::error::Result<(Value, Files)> {
     use crate::error::Error;
-    (|| -> Result<Value, Box<dyn std::error::Error>> {
+    (|| -> Result<(Value, Files), Box<dyn std::error::Error>> {
         let files = crate::archive::waz_read(bytes)
             .map_err(|error| -> Box<dyn std::error::Error> { error })?;
         let document = crate::archive::waz_manifest(&files)
@@ -135,7 +135,7 @@ fn inspect_build(bytes: &[u8], unsigned_only: bool) -> crate::error::Result<Valu
             metadata["entry"] = "/".into();
         }
         version_path(&metadata)?;
-        Ok(metadata)
+        Ok((metadata, files))
     })()
     .map_err(|e| Error::new("E_PACKAGE_INVALID", e))
 }
@@ -194,10 +194,8 @@ pub(crate) fn check_certificates(
     Ok(())
 }
 
-fn verify_signature(bytes: &[u8], author: &str) -> Result<(), Whatever> {
-    let files = crate::archive::waz_read(bytes)
-        .map_err(|error| Whatever::without_source(error.to_string()))?;
-    let envelope = jade_waz::archive::waz_signature(&files)
+fn verify_signature(files: &Files, author: &str) -> Result<(), Whatever> {
+    let envelope = jade_waz::archive::waz_signature(files)
         .map_err(|error| Whatever::without_source(error.to_string()))?;
     let certificates = signing::certificates(&envelope)
         .map_err(|err| Whatever::without_source(err.to_string()))?;
@@ -208,7 +206,7 @@ fn verify_signature(bytes: &[u8], author: &str) -> Result<(), Whatever> {
         &certificates,
         author,
         signing::Format::V2,
-        &crate::archive::waz_payload(&files)
+        &crate::archive::waz_payload(files)
             .map_err(|err| Whatever::without_source(err.to_string()))?,
         &signature,
     )

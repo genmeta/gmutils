@@ -108,7 +108,7 @@ pub(super) async fn run(
         }
         let signed = sign_package(files, &local_certificates, &signing_key)
             .map_err(|e| Error::new("E_SIGNATURE_INVALID", e))?;
-        inspect_package(&signed).await?;
+        inspect_package(&signed)?;
         persist_signed_snapshot(&file, &bytes, &signed)?;
         signed
     };
@@ -312,9 +312,9 @@ async fn read_input(input: &std::path::Path) -> crate::error::Result<(Vec<u8>, V
         .get("signature")
         .is_some()
     {
-        inspect_package(&bytes).await?
+        inspect_package(&bytes)?
     } else {
-        crate::package::inspect_contents(&bytes).await?
+        crate::package::inspect_contents(&bytes)?
     };
     if let Some((_, config, author)) = project
         && (metadata["name"] != config.package.name

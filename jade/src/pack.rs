@@ -47,7 +47,7 @@ pub(super) async fn build(
         .ok_or_else(|| Error::new("E_OUTPUT_CONFLICT", "Missing output directory"))?;
     let bytes =
         crate::archive::waz_write(&files).map_err(|e| Error::new("E_ARTIFACT_INVALID", e))?;
-    crate::package::inspect_contents(&bytes).await?;
+    crate::package::inspect_contents(&bytes)?;
     std::fs::create_dir_all(parent)?;
     let parent = std::fs::canonicalize(parent)?;
     let output = parent.join(output.file_name().unwrap());
@@ -91,12 +91,10 @@ pub(super) async fn build(
                 let existing = crate::package::read_snapshot(&output)
                     .await
                     .map_err(|e| Error::new("E_OUTPUT_CONFLICT", e))?;
-                let previous = crate::package::inspect_contents(&existing)
-                    .await
-                    .map_err(|e| {
-                        Error::new("E_OUTPUT_CONFLICT", e)
-                            .hint("Choose a different output file with -o")
-                    })?;
+                let previous = crate::package::inspect_contents(&existing).map_err(|e| {
+                    Error::new("E_OUTPUT_CONFLICT", e)
+                        .hint("Choose a different output file with -o")
+                })?;
                 if previous["id"] != id || previous["version"] != *version {
                     return Err(Error::new(
                         "E_OUTPUT_CONFLICT",

@@ -255,8 +255,8 @@ fn parses_manifest_without_treating_it_as_verified_and_preserves_payload_identit
     assert!(manifest_identity(&json!({})).is_err());
 }
 
-#[tokio::test]
-async fn package_inspection_rejects_unknown_manifest_fields() {
+#[test]
+fn package_inspection_rejects_unknown_manifest_fields() {
     let source = metadata("app", "note", json!([]));
     let mut files = crate::archive::waz_read(&build(&source, None, "test")).unwrap();
     let mut manifest = crate::archive::waz_manifest(&files).unwrap();
@@ -266,7 +266,7 @@ async fn package_inspection_rejects_unknown_manifest_fields() {
         toml::to_string_pretty(&manifest).unwrap().into_bytes(),
     );
     let bytes = crate::archive::waz_write(&files).unwrap();
-    assert!(crate::package::inspect_contents(&bytes).await.is_err());
+    assert!(crate::package::inspect_contents(&bytes).is_err());
 }
 
 #[tokio::test]
@@ -438,7 +438,7 @@ async fn real_http3_publish_retry_dependencies_and_read_only_recovery() {
                 puts.fetch_add(1, Ordering::SeqCst);
                 assert_eq!(request.headers()[header::CONTENT_TYPE], "application/zip");
                 let bytes = request.into_body().collect().await?.to_bytes().to_vec();
-                let metadata = inspect_package(&bytes).await?;
+                let metadata = inspect_package(&bytes)?;
                 assert_eq!(version_path(&metadata).unwrap(), path);
                 assert_eq!(owner_hash(&package_certificates(&bytes).unwrap()).unwrap(), owner_hash(remote.certificates()).unwrap());
                 let proof = release(&metadata, &bytes, &owner);
@@ -475,7 +475,7 @@ async fn real_http3_publish_retry_dependencies_and_read_only_recovery() {
     for kind in ["app", "lib"] {
         let metadata = metadata(kind, &format!("note-{kind}"), json!([]));
         let bytes = build(&metadata, Some(&authority), "test");
-        let checked = inspect_package(&bytes).await.unwrap();
+        let checked = inspect_package(&bytes).unwrap();
         verify_author(
             &checked,
             &package_certificates(&bytes).unwrap(),
@@ -533,10 +533,10 @@ async fn real_http3_publish_retry_dependencies_and_read_only_recovery() {
             .contains("409")
         );
         let unsigned = build(&metadata, None, "test");
-        assert!(inspect_package(&unsigned).await.is_err());
+        assert!(inspect_package(&unsigned).is_err());
         let mut tampered = bytes.clone();
         *tampered.last_mut().unwrap() ^= 1;
-        assert!(inspect_package(&tampered).await.is_err());
+        assert!(inspect_package(&tampered).is_err());
     }
     let dependency = json!([{"name":"backend","version":"1.0.0"}]);
     for kind in ["app", "lib"] {
@@ -635,7 +635,7 @@ async fn real_http3_publish_retry_dependencies_and_read_only_recovery() {
     let input = root.path().join("snapshot.waz");
     std::fs::write(&input, &snapshot_bytes).unwrap();
     let snapshot = read_snapshot(&input).await.unwrap();
-    let checked = inspect_package(&snapshot).await.unwrap();
+    let checked = inspect_package(&snapshot).unwrap();
     assert_eq!(checked["repository"], snapshot_metadata["repository"]);
     std::fs::write(
         &input,
@@ -669,31 +669,27 @@ async fn real_http3_publish_retry_dependencies_and_read_only_recovery() {
     drop(peer);
 }
 
-#[tokio::test]
-async fn publication_inspection_is_local_and_requires_an_intact_signed_container() {
+#[test]
+fn publication_inspection_is_local_and_requires_an_intact_signed_container() {
     let author = local("alice.dhttp.net", &"a".repeat(64));
     let mut metadata = metadata("app", "offline", json!([]));
     metadata["repository"] = "https://example.com/source".into();
     let bytes = build(&metadata, Some(&author), "offline page");
-    let parsed = inspect_package(&bytes).await.unwrap();
+    let parsed = inspect_package(&bytes).unwrap();
     assert_eq!(parsed["id"], metadata["id"]);
     assert_eq!(parsed["repository"], metadata["repository"]);
     assert_eq!(parsed["dependencies"], metadata["dependencies"]);
     assert_eq!(parsed["title"], metadata["title"]);
-    assert!(
-        inspect_package(&build(&metadata, None, "offline page"))
-            .await
-            .is_err()
-    );
+    assert!(inspect_package(&build(&metadata, None, "offline page")).is_err());
     let mut files = crate::archive::waz_read(&bytes).unwrap();
     files.get_mut("web/index.html").unwrap()[0] ^= 1;
     let tampered = crate::archive::waz_write(&files).unwrap();
-    assert!(inspect_package(&tampered).await.is_err());
-    assert!(inspect_package(b"not a ZIP").await.is_err());
+    assert!(inspect_package(&tampered).is_err());
+    assert!(inspect_package(b"not a ZIP").is_err());
 }
 
-#[tokio::test]
-async fn a_valid_container_with_a_forged_signature_is_rejected_locally() {
+#[test]
+fn a_valid_container_with_a_forged_signature_is_rejected_locally() {
     let authority = local("alice.dhttp.net", &"a".repeat(64));
     let metadata = metadata("app", "forged", json!([]));
     let bytes = build(&metadata, Some(&authority), "signed content");
@@ -713,7 +709,7 @@ async fn a_valid_container_with_a_forged_signature_is_rejected_locally() {
     manifest.extend_from_slice(toml::to_string_pretty(&signature).unwrap().as_bytes());
     let forged = crate::archive::waz_write(&files).unwrap();
     assert!(crate::archive::waz_read(&forged).is_ok());
-    let error = inspect_package(&forged).await.unwrap_err();
+    let error = inspect_package(&forged).unwrap_err();
     assert_eq!(error.code, "E_SIGNATURE_INVALID");
 }
 
@@ -804,7 +800,7 @@ async fn publication_signs_only_the_built_payload_and_preserves_the_source_archi
     // Source discovery must not participate in signing a previously built snapshot.
     std::fs::write(root.path().join("package.json"), "invalid JSON").unwrap();
     let (snapshot, _) = read_input(root.path()).await.unwrap();
-    assert!(inspect_package(&snapshot).await.is_err());
+    assert!(inspect_package(&snapshot).is_err());
     let files = crate::archive::waz_read(&snapshot).unwrap();
     let (certificates, key) = credentials::developer("alice.dhttp.net", &"a".repeat(64));
     let key = qtls::default_provider()
@@ -812,7 +808,7 @@ async fn publication_signs_only_the_built_payload_and_preserves_the_source_archi
         .load_private_key(key)
         .unwrap();
     let signed = sign_package(files.clone(), &certificates, &key).unwrap();
-    assert_eq!(inspect_package(&signed).await.unwrap()["name"], "note");
+    assert_eq!(inspect_package(&signed).unwrap()["name"], "note");
     assert_eq!(
         payload_digest(&signed).unwrap(),
         payload_digest(&snapshot).unwrap()

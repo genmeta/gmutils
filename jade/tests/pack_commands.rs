@@ -5,17 +5,15 @@ use std::{
     process::{Command, Output},
 };
 
+use jade_waz::archive;
 use serde_json::json;
 
 #[path = "support/identity.rs"]
 mod test_identity;
 use test_identity::create as identity;
-#[allow(dead_code)]
-#[path = "../src/archive.rs"]
-mod archive;
 
 fn package(bytes: Vec<u8>) -> std::collections::BTreeMap<String, Vec<u8>> {
-    let files = archive::waz_read(&bytes).unwrap();
+    let files = archive::read_v2(&bytes).unwrap();
     archive::waz_layout(&files, &archive::waz_manifest(&files).unwrap()).unwrap();
     files
 }
@@ -396,7 +394,7 @@ fn app_and_lib_build_unsigned_packages_offline_without_credentials_or_a_host() {
             summary["package_sha256"],
             format!("{:x}", Sha256::digest(&bytes))
         );
-        let files = archive::waz_read(&bytes).unwrap();
+        let files = archive::read_v2(&bytes).unwrap();
         let release: toml::Value =
             toml::from_str(std::str::from_utf8(&files["manifest.toml"]).unwrap()).unwrap();
         assert_eq!(release["package"]["author"].as_str(), Some("alice"));
@@ -947,7 +945,7 @@ fn invalid_wasm_fails_but_broken_signing_credentials_do_not_block_build() {
         String::from_utf8_lossy(&output.stderr)
     );
     let bytes = std::fs::read(app.join("build/hello-1.0.0.waz")).unwrap();
-    let files = archive::waz_read(&bytes).unwrap();
+    let files = archive::read_v2(&bytes).unwrap();
     assert!(
         archive::waz_manifest(&files)
             .unwrap()

@@ -15,7 +15,6 @@ genmeta-identity.workspace = true
 qprotocol.workspace = true
 dhttp-identity.workspace = true
 clap = { workspace = true }
-futures = { workspace = true }
 dhttp = { workspace = true }
 snafu = { workspace = true }
 tokio = { workspace = true }
