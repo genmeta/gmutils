@@ -41,7 +41,7 @@ wit-parser = { version = "0.244", default-features = false, features = ["decodin
 libc = "0.2"
 
 [dev-dependencies]
-zip = { version = "6", default-features = false, features = ["deflate"] }
+zip = { version = "9.10.0", default-features = false, features = ["deflate"] }
 x509-parser = { workspace = true }
 base64 = { workspace = true }
 qprotocol = { workspace = true }
