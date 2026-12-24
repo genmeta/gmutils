@@ -38,6 +38,17 @@ pub fn host_requirement(raw: &str) -> Option<(Version, VersionReq)> {
     Some((minimum_stable(&req)?, req))
 }
 
+/// Check the lower bound of the entire intersection, including partial
+/// comparators. A stable minimum alone cannot rule out an earlier prerelease
+/// admitted by a comparator such as >=99.0.0-alpha.
+pub fn excludes_older_hosts(raw: &str, first_supported: &Version) -> bool {
+    first_supported.pre.is_empty()
+        && first_supported.build.is_empty()
+        && host_requirement(raw).is_some_and(|(minimum, req)| {
+            minimum >= *first_supported && req.comparators.iter().all(|cmp| cmp.pre.is_empty())
+        })
+}
+
 pub fn dependency_requirement(raw: &str) -> Option<VersionReq> {
     host_requirement(raw).map(|(_, req)| req)
 }

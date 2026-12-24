@@ -97,15 +97,35 @@ pub(crate) fn inspect_unsigned(bytes: &[u8]) -> crate::error::Result<Value> {
     inspect_build(bytes, true).map(|(metadata, _)| metadata)
 }
 
+/// Review the declaration without loading the component or inferring signer trust.
+fn review_manifest(
+    files: &Files,
+    first_network_host: Option<&str>,
+) -> Result<(Value, Value), Box<dyn std::error::Error>> {
+    let (document, network) = crate::archive::read_manifest(files, first_network_host)
+        .map_err(|error| -> Box<dyn std::error::Error> { error })?;
+    let has_backend = crate::archive::waz_backend(files).is_some();
+    crate::pack::validate_package_fields(&document, has_backend)?;
+    let mut metadata = manifest_identity(&document)?;
+    if has_backend {
+        metadata["addressing"] = match network {
+            jade_waz::archive::Network::Legacy => json!({"mode":"legacy"}),
+            jade_waz::archive::Network::V1 { domains } => {
+                json!({"mode":"explicit", "version":1, "domains":domains})
+            }
+        };
+    }
+    version_path(&metadata)?;
+    Ok((document, metadata))
+}
+
 fn inspect_build(bytes: &[u8], unsigned_only: bool) -> crate::error::Result<(Value, Files)> {
     use crate::error::Error;
     (|| -> Result<(Value, Files), Box<dyn std::error::Error>> {
         let files = crate::archive::waz_read(bytes)
             .map_err(|error| -> Box<dyn std::error::Error> { error })?;
-        let document = crate::archive::waz_manifest(&files)
-            .map_err(|error| -> Box<dyn std::error::Error> { error })?;
-        crate::archive::waz_layout(&files, &document)
-            .map_err(|error| -> Box<dyn std::error::Error> { error })?;
+        let (document, mut metadata) =
+            review_manifest(&files, Some(crate::archive::FIRST_NETWORK_HOST))?;
         if document.get("signature").is_some() {
             if unsigned_only {
                 return Err("Deploy requires an unsigned WAZ from jade build".into());
@@ -113,10 +133,7 @@ fn inspect_build(bytes: &[u8], unsigned_only: bool) -> crate::error::Result<(Val
             crate::archive::waz_signature(&files)
                 .map_err(|error| -> Box<dyn std::error::Error> { error })?;
         }
-        let backend = crate::archive::waz_backend(&files);
-        crate::pack::validate_metadata(&document, backend.is_some())?;
-        let mut metadata = manifest_identity(&document)?;
-        if let Some(backend) = backend {
+        if let Some(backend) = crate::archive::waz_backend(&files) {
             crate::project::validate_component(
                 backend,
                 text(&metadata, "version")?,
@@ -134,7 +151,6 @@ fn inspect_build(bytes: &[u8], unsigned_only: bool) -> crate::error::Result<(Val
         if files.contains_key("web/index.html") {
             metadata["entry"] = "/".into();
         }
-        version_path(&metadata)?;
         Ok((metadata, files))
     })()
     .map_err(|e| Error::new("E_PACKAGE_INVALID", e))
@@ -245,6 +261,10 @@ pub(crate) fn version_path(metadata: &Value) -> Result<String, Whatever> {
         name.to_owned()
     ))
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/package.rs"]
+mod tests;
 
 #[cfg(test)]
 #[path = "../tests/common/package_signing.rs"]

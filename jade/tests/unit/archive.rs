@@ -99,3 +99,11 @@ fn zip_rejects_trailing_data_header_disagreement_and_missing_runtime() {
     files.remove("web/index.html");
     assert!(waz_layout(&files, &waz_manifest(&files).unwrap()).is_err());
 }
+
+tokio::task_local! {
+    pub(crate) static CANDIDATE: ();
+}
+
+pub(crate) fn network_writes_enabled() -> bool {
+    CANDIDATE.try_with(|_| ()).is_ok()
+}

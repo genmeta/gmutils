@@ -28,6 +28,8 @@ pub(super) async fn build(
 ) -> crate::error::Result<(Value, Vec<u8>)> {
     use crate::error::Error;
     let (project, config) = crate::project::read(&path)?;
+    crate::archive::require_writer(config.network.is_some())
+        .map_err(|e| Error::new("E_CONFIG_INVALID", e))?;
     let author =
         crate::identity::select(config.package.author.as_deref().or(inherited_author)).await?;
     let id = format!("{author}/{}", config.package.name);
@@ -47,7 +49,7 @@ pub(super) async fn build(
         .ok_or_else(|| Error::new("E_OUTPUT_CONFLICT", "Missing output directory"))?;
     let bytes =
         crate::archive::waz_write(&files).map_err(|e| Error::new("E_ARTIFACT_INVALID", e))?;
-    crate::package::inspect_contents(&bytes)?;
+    let metadata = crate::package::inspect_contents(&bytes)?;
     std::fs::create_dir_all(parent)?;
     let parent = std::fs::canonicalize(parent)?;
     let output = parent.join(output.file_name().unwrap());
@@ -134,12 +136,13 @@ pub(super) async fn build(
     }
     #[cfg(unix)]
     std::fs::File::open(&parent)?.sync_all()?;
-    Ok((
-        json!({"id":id,"version":version,"file":output,"size":bytes.len(),
+    let mut report = json!({"id":id,"version":version,"file":output,"size":bytes.len(),
         "package_sha256":crate::package::digest(&bytes),
-        "payload_sha256":crate::package::payload_digest(&bytes).map_err(|e|Error::new("E_INTERNAL",e))?}),
-        bytes,
-    ))
+        "payload_sha256":crate::package::payload_digest(&bytes).map_err(|e|Error::new("E_INTERNAL",e))?});
+    if let Some(addressing) = metadata.get("addressing") {
+        report["addressing"] = addressing.clone();
+    }
+    Ok((report, bytes))
 }
 
 /// Shared source build and immutable file collection; no credential access or signing.
@@ -164,6 +167,10 @@ async fn build_files(
 
     validate_metadata(&manifest, config.backend.is_some())
         .map_err(|e| Error::new("E_CONFIG_INVALID", e))?;
+    if let Some(network) = &config.network {
+        manifest["network"] = json!(network);
+        manifest["network"]["version"] = 1.into();
+    }
     let name = &config.package.name;
     let version = &config.package.version;
     // Keep legacy build artifacts out of root-level static projects after upgrading.
@@ -276,9 +283,7 @@ async fn build_files(
             .map_err(|e| Error::new("E_ARTIFACT_INVALID", e))?
             .into_bytes(),
     );
-    let document =
-        crate::archive::waz_manifest(&files).map_err(|e| Error::new("E_ARTIFACT_INVALID", e))?;
-    crate::archive::waz_layout(&files, &document)
+    crate::archive::read_manifest(&files, Some(crate::archive::FIRST_NETWORK_HOST))
         .map_err(|e| Error::new("E_ARTIFACT_INVALID", e))?;
     Ok(files)
 }
@@ -515,9 +520,14 @@ pub(super) fn valid_id(id: &str) -> bool {
 }
 
 pub(crate) fn validate_metadata(manifest: &Value, has_backend: bool) -> Result<()> {
-    let package = &manifest["package"];
     jade_waz::archive::validate_manifest(manifest)
         .map_err(|error| -> Box<dyn std::error::Error> { error })?;
+    validate_package_fields(manifest, has_backend)
+}
+
+/// Jade's additional checks after the shared reader validates the manifest.
+pub(crate) fn validate_package_fields(manifest: &Value, has_backend: bool) -> Result<()> {
+    let package = &manifest["package"];
     let author = text(package, "author")?;
     let name = text(package, "name")?;
     if author.contains('/') || !valid_id(&format!("{author}/{name}")) {

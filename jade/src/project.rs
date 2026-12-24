@@ -1,6 +1,6 @@
 //! Jade configuration and native source builds. No per-project build scripts.
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
     process::Stdio,
 };
@@ -17,6 +17,7 @@ pub(crate) const BUILD_DIR: &str = "build";
 #[serde(deny_unknown_fields)]
 pub(crate) struct Manifest {
     pub package: Package,
+    pub(crate) network: Option<BTreeMap<String, Vec<String>>>,
     #[serde(skip)]
     pub frontend: Option<PathBuf>,
     #[serde(skip)]
@@ -26,6 +27,7 @@ pub(crate) struct Manifest {
     #[serde(default)]
     pub docs: std::collections::BTreeMap<String, String>,
 }
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub(crate) struct Package {
@@ -59,7 +61,7 @@ pub(crate) fn read_manifest(path: &Path) -> Result<(PathBuf, Manifest)> {
     let source = crate::pack::read_bounded(&path, 1024 * 1024)
         .map_err(|e| Error::new("E_CONFIG_INVALID", e).context(json!({"file":path})))?;
     let source = std::str::from_utf8(&source).map_err(|e| Error::new("E_CONFIG_INVALID", e))?;
-    let manifest: Manifest = toml::from_str(source).map_err(|e: toml::de::Error| {
+    let mut manifest: Manifest = toml::from_str(source).map_err(|e: toml::de::Error| {
         let mut context = json!({"file":path});
         if let Some(span) = e.span() {
             let prefix = &source[..span.start.min(source.len())];
@@ -75,6 +77,40 @@ pub(crate) fn read_manifest(path: &Path) -> Result<(PathBuf, Manifest)> {
         }
         Error::new("E_CONFIG_INVALID", format!("{}: {e}", path.display())).context(context)
     })?;
+    if let Some(network) = &mut manifest.network {
+        let invalid =
+            |message: &str| Error::new("E_CONFIG_INVALID", message).context(json!({"file":path}));
+        let first = jade_waz::version::release(crate::archive::FIRST_NETWORK_HOST)
+            .expect("valid first network host");
+        if !manifest
+            .package
+            .pishoo_version
+            .as_deref()
+            .is_some_and(|req| jade_waz::version::excludes_older_hosts(req, &first))
+        {
+            return Err(invalid(&format!(
+                "[network] requires package.pishoo to exclude hosts before {first} and all prereleases"
+            )));
+        }
+        // A map forces a TOML table. Struct deserialization also accepts
+        // positional arrays like network = [[]], which are not declarations.
+        let domains = match network.len() {
+            1 => network.get_mut("domains"),
+            _ => None,
+        }
+        .ok_or_else(|| invalid("[network] requires exactly one field, domains"))?;
+        if domains.len() > 100 {
+            return Err(invalid("network.domains allows at most 100 entries"));
+        }
+        let mut seen = HashSet::new();
+        for domain in domains {
+            *domain =
+                jade_waz::archive::network_domain(domain).map_err(|e| invalid(&e.to_string()))?;
+            if !seen.insert(domain.as_str()) {
+                return Err(invalid("duplicate network domain"));
+            }
+        }
+    }
     let path = std::fs::canonicalize(&path)?;
     Ok((path.parent().unwrap().to_path_buf(), manifest))
 }
@@ -91,6 +127,9 @@ pub(crate) fn read(path: &Path) -> Result<(PathBuf, Manifest)> {
                 .hint("Add index.html, public/index.html, a frontend package.json build script, or a Rust backend")
                 .context(json!({"file":path})),
         );
+    }
+    if manifest.network.is_some() && manifest.backend.is_none() {
+        return Err(Error::new("E_CONFIG_INVALID", "[network] requires a Lib"));
     }
     if let Some(req) = &manifest.package.compat
         && (manifest.backend.is_none()
@@ -205,6 +244,8 @@ fn discover_backend(root: &Path) -> Result<Option<PathBuf>> {
 }
 
 impl Manifest {
+    // Base metadata only. The build attaches network alongside the runtime
+    // paths, then validates the complete archive with the shared reader.
     pub(crate) fn release_manifest(&self, author: &str) -> Value {
         let package = &self.package;
         let mut metadata = json!({

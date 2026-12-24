@@ -246,6 +246,11 @@ fn sign_package(
     certificates: &[qtls::CertificateDer<'_>],
     signing_key: &std::sync::Arc<dyn rustls::sign::SigningKey>,
 ) -> std::result::Result<Vec<u8>, Box<dyn std::error::Error>> {
+    // Check the exact bytes that will be signed, including standalone WAZ inputs.
+    let (document, _) =
+        crate::archive::read_manifest(&files, Some(crate::archive::FIRST_NETWORK_HOST))
+            .map_err(|error| -> Box<dyn std::error::Error> { error })?;
+    crate::archive::require_writer(document.get("network").is_some())?;
     jade_waz::signing::sign_v2(files, certificates, |input| {
         let signer = signing_key
             .choose_scheme(&[
@@ -267,6 +272,8 @@ async fn read_input(input: &std::path::Path) -> crate::error::Result<(Vec<u8>, V
     crate::pack::reject_url(input.as_os_str()).map_err(|e| Error::new("E_CONFIG_INVALID", e))?;
     let project = if input.is_dir() || input.file_name().is_some_and(|name| name == "jade.toml") {
         let (root, config) = crate::project::read_manifest(input)?;
+        crate::archive::require_writer(config.network.is_some())
+            .map_err(|e| Error::new("E_CONFIG_INVALID", e))?;
         let author = config
             .package
             .author
@@ -307,11 +314,11 @@ async fn read_input(input: &std::path::Path) -> crate::error::Result<(Vec<u8>, V
         .map_err(|e| Error::new("E_PACKAGE_INVALID", e))?;
     let files = crate::archive::waz_read(&bytes).map_err(|e| Error::new("E_PACKAGE_INVALID", e))?;
     // A present signature must verify; never repair or re-sign a damaged release.
-    let metadata = if crate::archive::waz_manifest(&files)
-        .map_err(|e| Error::new("E_PACKAGE_INVALID", e))?
-        .get("signature")
-        .is_some()
-    {
+    let document =
+        crate::archive::waz_manifest(&files).map_err(|e| Error::new("E_PACKAGE_INVALID", e))?;
+    crate::archive::require_writer(document.get("network").is_some())
+        .map_err(|e| Error::new("E_PACKAGE_INVALID", e))?;
+    let metadata = if document.get("signature").is_some() {
         inspect_package(&bytes)?
     } else {
         crate::package::inspect_contents(&bytes)?

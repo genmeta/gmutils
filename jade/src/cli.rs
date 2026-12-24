@@ -170,7 +170,7 @@ fn create(path: PathBuf, name: Option<String>, template: Template) -> Result<Val
         .tempdir_in(&parent)?;
     let root = temporary.path();
     let source_name = name.replace('/', "-");
-    let config = json!({"package":{"name":name,"version":"0.1.0","description":format!("{name} application"),"license":"Apache-2.0"},"docs":{"manual":"docs/manual.md"}});
+    let mut config = json!({"package":{"name":name,"version":"0.1.0","description":format!("{name} application"),"license":"Apache-2.0"},"docs":{"manual":"docs/manual.md"}});
     let mut ignore = format!("/{}/\n", crate::project::BUILD_DIR);
     match template {
         Template::Static => {
@@ -213,6 +213,11 @@ fn create(path: PathBuf, name: Option<String>, template: Template) -> Result<Val
         Template::Api => {}
     }
     if matches!(template, Template::Api | Template::Fullstack) {
+        if crate::archive::network_writes_enabled() {
+            let first = crate::archive::FIRST_NETWORK_HOST;
+            config["package"]["pishoo"] = format!(">={first}").into();
+            config["network"] = json!({"domains":[]});
+        }
         fs::create_dir_all(root.join("wasm/src"))?;
         fs::write(
             root.join("wasm/Cargo.toml"),

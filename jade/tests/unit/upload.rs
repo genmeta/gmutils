@@ -626,6 +626,55 @@ async fn real_http3_publish_retry_dependencies_and_read_only_recovery() {
     drop(peer);
 }
 
+#[tokio::test]
+async fn publication_rejects_network_before_credentials_or_signing() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("demo.waz");
+    let author = local("alice.dhttp.net", &"a".repeat(64));
+    for signer in [None, Some(&author)] {
+        let bytes = build(&metadata("lib", "demo", json!([])), signer, "test");
+        let mut files = crate::archive::waz_read(&bytes).unwrap();
+        let manifest = files.get_mut("manifest.toml").unwrap();
+        let (mut document, boundary) = jade_waz::archive::waz_toml(manifest).unwrap();
+        document["package"]["pishoo-version"] = ">=0.9.5".into();
+        document["network"] = json!({"version":1, "domains":[]});
+        let original_signature = manifest[boundary..].to_vec();
+        document.as_object_mut().unwrap().remove("signature");
+        *manifest = toml::to_string_pretty(&document).unwrap().into_bytes();
+        manifest.extend(original_signature);
+        let candidate = crate::archive::waz_write(&files).unwrap();
+        std::fs::write(&path, &candidate).unwrap();
+        if signer.is_none() {
+            // Existing unsigned snapshots can be inspected for development deployment.
+            let metadata = crate::package::inspect_unsigned(&candidate).unwrap();
+            assert_eq!(
+                metadata["addressing"],
+                json!({"mode":"explicit","version":1,"domains":[]})
+            );
+            let (certificates, key) = credentials::developer("alice.dhttp.net", &"a".repeat(64));
+            let key = qtls::default_provider()
+                .key_provider
+                .load_private_key(key)
+                .unwrap();
+            assert!(
+                sign_package(files, &certificates, &key)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("[network]")
+            );
+        } else {
+            assert_eq!(
+                inspect_package(&candidate).unwrap_err().code,
+                "E_SIGNATURE_INVALID"
+            );
+        }
+        let error = read_input(&path).await.unwrap_err();
+        assert_eq!(error.code, "E_PACKAGE_INVALID");
+        assert!(error.message.contains("[network]"));
+        assert_eq!(std::fs::read(&path).unwrap(), candidate);
+    }
+}
+
 #[test]
 fn publication_inspection_is_local_and_requires_an_intact_signed_container() {
     let author = local("alice.dhttp.net", &"a".repeat(64));
@@ -831,3 +880,6 @@ fn hierarchical_package_store_paths_map_every_name_segment() {
         "/store/v1/packages/alice.dhttp.net/comm/group/versions/1.0.0"
     );
 }
+
+#[path = "network.rs"]
+mod network;

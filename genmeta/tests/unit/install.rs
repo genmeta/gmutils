@@ -632,7 +632,7 @@ async fn installation_timeout_is_unknown_and_never_retries_the_write() {
 use crate::test_credentials as host_credentials;
 
 #[derive(Debug)]
-struct HostResolver(dhttp::resolve::EndpointAddr);
+pub(super) struct HostResolver(pub(super) dhttp::resolve::EndpointAddr);
 impl std::fmt::Display for HostResolver {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("host API loopback fixture")

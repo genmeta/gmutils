@@ -382,6 +382,11 @@ fn app_and_lib_build_unsigned_packages_offline_without_credentials_or_a_host() {
         let envelope: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
         let summary = &envelope["result"];
         assert_eq!(summary["id"], "alice~/hello");
+        if kind == "app" {
+            assert!(summary.get("addressing").is_none());
+        } else {
+            assert_eq!(summary["addressing"], json!({"mode":"legacy"}));
+        }
         assert_eq!(
             summary["file"],
             std::fs::canonicalize(&output)
@@ -414,6 +419,40 @@ fn app_and_lib_build_unsigned_packages_offline_without_credentials_or_a_host() {
             assert!(!files.keys().any(|path| path.starts_with("docs/")));
         }
     }
+}
+
+#[test]
+fn backend_build_explains_legacy_addressing_without_rewriting_sources_or_waz() {
+    let temp = tempfile::tempdir().unwrap();
+    let input = temp.path().join("lib");
+    project(&input, "lib", "");
+    let manifest = input.join("jade.toml");
+    let source = std::fs::read_to_string(&manifest).unwrap();
+    let built = Command::new(env!("CARGO_BIN_EXE_jade"))
+        .current_dir(&input)
+        .arg("build")
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{built:?}");
+    let report = String::from_utf8(built.stdout).unwrap();
+    assert!(report.contains("Bare hostnames resolve as DHttp identities"));
+    assert!(report.contains("Ordinary HTTP/HTTPS is disabled"));
+    assert_eq!(std::fs::read_to_string(&manifest).unwrap(), source);
+    let file = input.join("build/hello-1.0.0.waz");
+    let original = std::fs::read(&file).unwrap();
+    let files = package(original.clone());
+    assert!(
+        archive::waz_manifest(&files)
+            .unwrap()
+            .get("network")
+            .is_none()
+    );
+
+    let explicit = format!("{source}\n[network]\ndomains = []\n");
+    std::fs::write(&manifest, &explicit).unwrap();
+    fails(&pack(&temp.path().join("home"), &input, &[]), "[network]");
+    assert_eq!(std::fs::read_to_string(&manifest).unwrap(), explicit);
+    assert_eq!(std::fs::read(file).unwrap(), original);
 }
 
 #[test]

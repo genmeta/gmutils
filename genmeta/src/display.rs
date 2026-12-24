@@ -116,6 +116,11 @@ pub(super) fn package_details(package: &Value) -> String {
             lines.push(format!("    {author}/{name} {version}"));
         }
     }
+    if package.get("network").is_some() {
+        let text = crate::install::network::summary(package)
+            .unwrap_or_else(|_| "Network facts unavailable".to_owned());
+        lines.push(format!("  {text}"));
+    }
     if let Some(endpoints) = package["endpoints"]
         .as_array()
         .filter(|items| !items.is_empty())

@@ -311,7 +311,104 @@ pub fn waz_backend(files: &Files) -> Option<&Vec<u8>> {
     })
 }
 
+/// A missing declaration retains the legacy DHttp interpretation, even on new hosts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Network {
+    Legacy,
+    V1 { domains: Vec<String> },
+}
+
+/// Exact, ordinary DNS names only. Never parse a URL or decode escapes here.
+/// Host parsing also detects shortened, integer, octal and hexadecimal IPv4.
+pub fn network_domain(raw: &str) -> WazResult<String> {
+    if raw.contains(['%', '~']) || raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("invalid network domain".into());
+    }
+    let url::Host::Domain(mut name) =
+        url::Host::parse(raw).map_err(|_| "invalid network domain")?
+    else {
+        return Err("network domains cannot be IP addresses".into());
+    };
+    // Remove one root dot after IDNA has mapped alternate separators.
+    if name.ends_with('.') {
+        name.pop();
+    }
+    if name.len() > 253
+        || name.split('.').any(|label| {
+            label.is_empty()
+                || label.len() > 63
+                || label.starts_with('-')
+                || label.ends_with('-')
+                || !label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+    {
+        return Err("invalid network domain".into());
+    }
+    if name == "dhttp.net" || name.ends_with(".dhttp.net") {
+        return Err("reserved DHttp domain".into());
+    }
+    Ok(name)
+}
+
+/// Opt-in reader. The caller supplies the first stable host with full network
+/// support, never a value taken from the archive or the currently running host.
+/// Reading does not authorize publication, installation or access to a target.
+pub fn read_manifest_with_network(
+    files: &Files,
+    first_supported: &semver::Version,
+) -> WazResult<(Value, Network)> {
+    let document = waz_manifest(files)?;
+    check_layout(files, &document, true)?;
+    check_manifest(&document)?;
+    let Some(block) = document.get("network") else {
+        return Ok((document, Network::Legacy));
+    };
+    if waz_backend(files).is_none() {
+        return Err("network requires a Lib".into());
+    }
+    let fields = block.as_object().ok_or("network must be a table")?;
+    if fields
+        .keys()
+        .any(|k| !matches!(k.as_str(), "version" | "domains"))
+    {
+        return Err("unknown network field".into());
+    }
+    if block["version"].as_u64() != Some(1) {
+        return Err("missing or unsupported network version".into());
+    }
+    let entries = block["domains"]
+        .as_array()
+        .ok_or("network.domains must be an array")?;
+    if entries.len() > 100 {
+        return Err("network.domains allows at most 100 entries".into());
+    }
+    let requirement = document["package"]["pishoo-version"]
+        .as_str()
+        .ok_or("network requires package.pishoo-version")?;
+    if !crate::version::excludes_older_hosts(requirement, first_supported) {
+        return Err(
+            "network requires a supported host range without prerelease comparators".into(),
+        );
+    }
+    let domains = entries
+        .iter()
+        .map(|item| network_domain(item.as_str().ok_or("network domains must be strings")?))
+        .collect::<WazResult<Vec<_>>>()?;
+    let mut seen = std::collections::HashSet::new();
+    if domains.iter().any(|domain| !seen.insert(domain)) {
+        return Err("duplicate network domain".into());
+    }
+    Ok((document, Network::V1 { domains }))
+}
+
 pub fn waz_layout(files: &Files, document: &serde_json::Value) -> WazResult<()> {
+    // Existing callers cannot retain the mode and must continue to reject it.
+    check_layout(files, document, false)
+}
+
+fn check_layout(files: &Files, document: &Value, network: bool) -> WazResult<()> {
     let modern = files.contains_key("manifest.toml");
     let format = if modern { "waz/2" } else { "waz/1" };
     let (wasm_key, web_key) =
@@ -326,7 +423,8 @@ pub fn waz_layout(files: &Files, document: &serde_json::Value) -> WazResult<()> 
                 !(matches!(key.as_str(), "format" | "package" | "dependencies")
                     || key == wasm_key
                     || key == web_key
-                    || modern && matches!(key.as_str(), "docs" | "signature"))
+                    || modern && matches!(key.as_str(), "docs" | "signature")
+                    || modern && network && key == "network")
             })
         })
     {
@@ -524,6 +622,13 @@ pub fn validate_fields(document: &Value) -> WazResult<()> {
 
 /// Validate release and dependency requirements in the original manifest.
 pub fn validate_manifest(document: &Value) -> WazResult<()> {
+    if document.get("network").is_some() {
+        return Err("network requires a network-aware reader".into());
+    }
+    check_manifest(document)
+}
+
+fn check_manifest(document: &Value) -> WazResult<()> {
     use crate::version::{Requirement, host_requirement, release_version};
     validate_fields(document)?;
     let package = &document["package"];

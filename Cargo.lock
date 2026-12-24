@@ -1618,6 +1618,7 @@ dependencies = [
 name = "genmeta"
 version = "0.9.5"
 dependencies = [
+ "base64 0.23.1",
  "bytes",
  "clap",
  "der 0.7.10",
@@ -1631,6 +1632,7 @@ dependencies = [
  "genmeta-identity",
  "genmeta-nslookup",
  "genmeta-proxy",
+ "getrandom 0.4.3",
  "http",
  "http-body",
  "http-body-util",
@@ -1640,9 +1642,12 @@ dependencies = [
  "qprotocol",
  "qrustls",
  "qtls",
+ "rustix",
  "rustls-pemfile",
  "semver",
+ "serde",
  "serde_json",
+ "sha2 0.10.9",
  "snafu",
  "tempfile",
  "tokio",
@@ -1652,6 +1657,7 @@ dependencies = [
  "url",
  "urlencoding",
  "x509-ocsp 0.2.1",
+ "zeroize",
 ]
 
 [[package]]

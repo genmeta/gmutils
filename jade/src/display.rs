@@ -157,6 +157,18 @@ pub(super) fn success(command: &str, machine: bool, verbose: bool, result: Value
             result["version"].as_str().unwrap_or_default()
         )?;
         if command == "build" {
+            if result["addressing"]["mode"] == "legacy" {
+                writeln!(
+                    stdout,
+                    "Addressing:     Bare hostnames resolve as DHttp identities. Ordinary HTTP/HTTPS is disabled."
+                )?;
+            }
+            if result["addressing"]["mode"] == "explicit" {
+                writeln!(
+                    stdout,
+                    "Addressing:     Bare hostnames use ordinary HTTP/HTTPS and require Owner approval. Check handwritten WASI bindings, older dependencies and dynamically built URLs for DHttp short names."
+                )?;
+            }
             let file = path(&result["file"]);
             writeln!(stdout, "File:           {file}")?;
             writeln!(stdout, "Size:           {} bytes", result["size"])?;
