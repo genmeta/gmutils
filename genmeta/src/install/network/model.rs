@@ -20,8 +20,8 @@ pub(super) enum Target {
 }
 impl Target {
     pub fn parse(s: &str) -> Result<Self, Whatever> {
-        if let Ok(ip) = s.parse() {
-            return Ok(Self::Ip(ip));
+        if let Ok(ip) = s.parse::<IpAddr>() {
+            return Ok(Self::Ip(ip.to_canonical()));
         }
         let domain = jade_waz::archive::network_domain(s)
             .ok()
@@ -214,7 +214,7 @@ pub(super) fn decode<T: DeserializeOwned + Serialize>(bytes: &[u8]) -> Result<T,
     Ok(v)
 }
 
-pub(super) fn replacement(path: &Path, ip: bool) -> Result<Vec<Policy>, Whatever> {
+pub(super) fn replacement(path: &Path, target: &Target) -> Result<Vec<Policy>, Whatever> {
     use std::io::Read;
     let mut bytes = Vec::new();
     std::fs::File::open(path)
@@ -222,8 +222,23 @@ pub(super) fn replacement(path: &Path, ip: bool) -> Result<Vec<Policy>, Whatever
         .whatever_context("Cannot read policy document")?;
     ensure_whatever!(bytes.len() <= 65536, "Policy document too large");
     let mut policies: Vec<Policy> = decode(&bytes)?;
-    // The host omits an all-default limits row on read-back.
     for policy in &mut policies {
+        // Canonicalize only whole IP literals, never a CIDR's base or prefix.
+        let exact = policy
+            .address_range
+            .parse::<IpAddr>()
+            .ok()
+            .map(|ip| ip.to_canonical());
+        if let Target::Ip(ip) = target {
+            ensure_whatever!(
+                exact == Some(*ip),
+                "Direct IP policies require the exact target address"
+            );
+        }
+        if let Some(ip) = exact {
+            policy.address_range = ip.to_string();
+        }
+        // The host omits an all-default limits row on read-back.
         if policy
             .limits
             .as_ref()
@@ -233,7 +248,8 @@ pub(super) fn replacement(path: &Path, ip: bool) -> Result<Vec<Policy>, Whatever
         }
     }
     ensure_whatever!(
-        (!ip || !policies.is_empty()) && policies.iter().all(Policy::valid),
+        (!matches!(target, Target::Ip(_)) || !policies.is_empty())
+            && policies.iter().all(Policy::valid),
         "Invalid network policies"
     );
     Ok(policies)

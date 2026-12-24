@@ -195,10 +195,10 @@ fn replacement_is_typed_and_rejects_ambiguity_before_signing() {
         r#"[{"scheme":"https","port":443,"address_range":"public","http2_only":false}]"#,
     ] {
         fs::write(path.path(), raw).unwrap();
-        assert!(model::replacement(path.path(), false).is_err());
+        assert!(model::replacement(path.path(), &Target::parse("api.example").unwrap()).is_err());
     }
     fs::write(path.path(), "[]").unwrap();
-    assert!(model::replacement(path.path(), true).is_err());
+    assert!(model::replacement(path.path(), &Target::parse("::1").unwrap()).is_err());
     let c: Confirmation =
         model::decode(confirmation("replace_policies").to_string().as_bytes()).unwrap();
     let cmd = Command::ReplacePolicies {
@@ -209,6 +209,42 @@ fn replacement_is_typed_and_rejects_ambiguity_before_signing() {
     assert_eq!(plan.body["policies"], json!([]));
     assert!(policies_match(&plan, &[]));
     assert!(!policies_match(&plan, &c.selected().unwrap().policies));
+}
+
+#[test]
+fn mapped_ip_targets_and_exact_policies_use_the_same_canonical_address() {
+    let path = tempfile::NamedTempFile::new().unwrap();
+    let target = Target::parse("::ffff:127.0.0.1").unwrap();
+    assert_eq!(json!(target), json!({"ip":"127.0.0.1"}));
+    assert_eq!(json!(Target::parse("::1").unwrap()), json!({"ip":"::1"}));
+    assert!(Target::parse("::ffff:127.0.0.1/128").is_err());
+    let replace = |address: &str, selected: &Target| {
+        let mut p = policy();
+        p["address_range"] = address.into();
+        fs::write(path.path(), json!([p]).to_string()).unwrap();
+        model::replacement(path.path(), selected)
+    };
+    for exact in ["127.0.0.1", "::ffff:127.0.0.1", "0:0:0:0:0:FFFF:7F00:1"] {
+        let policies = replace(exact, &target).unwrap();
+        assert_eq!(json!(policies)[0]["address_range"], "127.0.0.1");
+    }
+    for wrong in [
+        "public",
+        "::1",
+        "::ffff:127.0.0.2",
+        "127.0.0.1/32",
+        "::ffff:127.0.0.1/128",
+        "127.1",
+    ] {
+        assert!(replace(wrong, &target).is_err(), "{wrong}");
+    }
+    let domain = Target::parse("api.example").unwrap();
+    for range in ["public", "10.0.0.0/8", "fd00::/8", "::ffff:10.0.0.0/104"] {
+        assert_eq!(
+            json!(replace(range, &domain).unwrap())[0]["address_range"],
+            range
+        );
+    }
 }
 
 #[test]

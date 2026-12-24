@@ -177,10 +177,39 @@ impl Lookup<'_> {
             }
         }
     }
+
+    // Store installation resolves the highest matching store release. General
+    // inspection still shows all retained matches, including development.
+    fn matching<'a>(
+        &self,
+        rows: &'a [Value],
+        name: &str,
+        author: Option<&str>,
+        requirement: Option<&str>,
+    ) -> Result<Vec<&'a Value>, Whatever> {
+        let id = author.map(|a| format!("{a}/{name}"));
+        let matches = rows.iter().filter(|row| {
+            id.as_ref().is_none_or(|id| row["id"] == *id)
+                && requirement.is_none_or(|req| {
+                    jade_waz::version::satisfies(row["version"].as_str().unwrap(), req)
+                })
+        });
+        let selected: Vec<_> = match self {
+            Self::Show(..) => matches.collect(),
+            Self::Installed(_) => matches
+                .filter(|row| row.get("development").is_none_or(|v| v == false))
+                .max_by_key(|row| jade_waz::version::release(row["version"].as_str().unwrap()))
+                .into_iter()
+                .collect(),
+        };
+        ensure_whatever!(
+            !selected.is_empty(),
+            "No matching installed release of {name}"
+        );
+        Ok(selected)
+    }
 }
 
-// Show the actual declarations of all matching retained releases. A dependency
-// requirement is never an assertion about which release an app has executed.
 pub(crate) async fn review(
     endpoint: &dhttp::Endpoint,
     owner: &OwnerHash,
@@ -200,19 +229,8 @@ pub(crate) async fn review(
             catalogs.insert(name.clone(), versions(endpoint, owner, pin, &name).await?);
         }
         let rows = &catalogs[&name];
-        let mut matched = false;
-        for row in rows {
+        for row in lookup.matching(rows, &name, author.as_deref(), requirement.as_deref())? {
             let v = row["version"].as_str().unwrap();
-            if author
-                .as_ref()
-                .is_some_and(|a| row["id"] != format!("{a}/{name}"))
-                || requirement
-                    .as_deref()
-                    .is_some_and(|r| !jade_waz::version::satisfies(v, r))
-            {
-                continue;
-            }
-            matched = true;
             if !visited.insert((name.clone(), v.to_owned())) {
                 continue;
             }
@@ -236,10 +254,13 @@ pub(crate) async fn review(
                 ));
             }
         }
-        ensure_whatever!(matched, "No matching installed release of {name}");
     }
     eprintln!(
         "Installation does not grant network access. Approval affects new requests only. TLS and upstream authorization are separate. An upstream 401, 403 or 413 is a service refusal."
     );
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "../../../tests/unit/network/catalog.rs"]
+mod tests;

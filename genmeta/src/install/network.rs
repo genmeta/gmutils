@@ -167,7 +167,7 @@ fn plan<'a>(command: &'a Command, c: &Confirmation) -> Result<Plan<'a>, Whatever
     }
     match command {
         Command::ReplacePolicies { policies, .. } => {
-            let proposed = model::replacement(policies, matches!(c.target, Target::Ip(_)))?;
+            let proposed = model::replacement(policies, &c.target)?;
             if proposed.is_empty() {
                 eprintln!("Removing all restrictions restores the wider default. {DEFAULT}");
             } else {
