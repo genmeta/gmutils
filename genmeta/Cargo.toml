@@ -36,6 +36,8 @@ url = "2"
 urlencoding = { workspace = true }
 
 [dev-dependencies]
+der = "0.7"
+x509-ocsp = "0.2"
 qdns.workspace = true
 futures = { workspace = true }
 qprotocol = { workspace = true }

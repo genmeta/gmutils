@@ -1620,6 +1620,7 @@ version = "0.9.5"
 dependencies = [
  "bytes",
  "clap",
+ "der 0.7.10",
  "dhttp",
  "dhttp-identity",
  "futures",
@@ -1650,6 +1651,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "urlencoding",
+ "x509-ocsp 0.2.1",
 ]
 
 [[package]]

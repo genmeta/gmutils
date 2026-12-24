@@ -1,7 +1,19 @@
 use std::{fs, path::Path, process::Command};
 
-fn openssl(root: &Path, args: &[&str]) {
-    let executable = std::env::var_os("DHTTP_TEST_OPENSSL").unwrap_or_else(|| "openssl".into());
+pub(super) fn openssl(root: &Path, args: &[&str]) {
+    let executable = std::env::var_os("DHTTP_TEST_OPENSSL").unwrap_or_else(|| {
+        // macOS ships LibreSSL, which lacks the OCSP responder's -rmd option.
+        #[cfg(target_os = "macos")]
+        for path in [
+            "/opt/homebrew/opt/openssl@3/bin/openssl",
+            "/usr/local/opt/openssl@3/bin/openssl",
+        ] {
+            if Path::new(path).is_file() {
+                return path.into();
+            }
+        }
+        "openssl".into()
+    });
     let output = Command::new(executable)
         .args(args)
         .current_dir(root)
@@ -16,6 +28,10 @@ fn openssl(root: &Path, args: &[&str]) {
 
 // Generate fresh certificates and signed OCSP responses. Production verification stays enabled.
 pub fn generate(root: &Path, names: &[(&str, &str, &str)]) {
+    generate_with_responder(root, names, None);
+}
+
+pub fn generate_with_responder(root: &Path, names: &[(&str, &str, &str)], responder: Option<&str>) {
     fs::create_dir_all(root).unwrap();
     openssl(
         root,
@@ -72,10 +88,18 @@ pub fn generate(root: &Path, names: &[(&str, &str, &str)]) {
                 &subject,
             ],
         );
-        fs::write(root.join("leaf.ext"), format!(
+        let mut extensions = format!(
             "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth,clientAuth\nsubjectAltName=DNS:{hostname}\nsubjectKeyIdentifier={}\n",
-            format!("0:0:{owner}").bytes().map(|byte| format!("{byte:02x}")).collect::<Vec<_>>().join(":")
-        )).unwrap();
+            format!("0:0:{owner}")
+                .bytes()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<Vec<_>>()
+                .join(":")
+        );
+        if let Some(url) = responder {
+            extensions.push_str(&format!("authorityInfoAccess=OCSP;URI:{url}\n"));
+        }
+        fs::write(root.join("leaf.ext"), extensions).unwrap();
         openssl(
             root,
             &[

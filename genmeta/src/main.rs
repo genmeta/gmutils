@@ -8,7 +8,7 @@ mod install;
 mod server;
 
 #[cfg(test)]
-#[path = "../tests/support/upload_credentials.rs"]
+#[path = "../tests/common/upload_credentials.rs"]
 mod test_credentials;
 
 #[derive(Parser, Debug)]

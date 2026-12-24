@@ -181,6 +181,11 @@ async fn load_identity_profile(options: &Options) -> Result<Option<IdentityProfi
 pub async fn run(options: Options) -> Result<(), Error> {
     init_tracing(options.verb);
     let identity_profile = load_identity_profile(&options).await?;
+    // Network initialization installs the trust roots needed to validate cached OCSP staples.
+    genmeta_identity::network::init_with_interfaces(&options.schemes, &options.binds)
+        .await
+        .context(error::BuildEndpointSnafu)?;
+
     // Validate a selected identity even though DNS lookup itself doesn't require credentials.
     if let Some(profile) = &identity_profile {
         genmeta_identity::endpoint::load_with_ocsp(profile.path())
@@ -189,10 +194,13 @@ pub async fn run(options: Options) -> Result<(), Error> {
             .map_err(dhttp::Error::from)
             .context(error::BuildEndpointSnafu)?;
     }
-    genmeta_identity::network::init_with_interfaces(&options.schemes, &options.binds)
-        .await
-        .context(error::BuildEndpointSnafu)?;
+
+    // Snapshot the requested sources before enabling system DNS for the H3 server.
+    // QUIC takes a separate snapshot when it connects to that server.
     let resolver = qdns::NameService::get();
+    if options.schemes.contains(&DnsScheme::H3) && !options.schemes.contains(&DnsScheme::System) {
+        qdns::NameService::add(std::sync::Arc::new(qdns::SystemDNS));
+    }
 
     let mut lookup =
         resolver
