@@ -32,10 +32,8 @@ enum Options {
         #[command(subcommand)]
         options: genmeta_doctor::Options,
     },
-    #[command(visible_alias = "id")]
+    #[command(visible_alias = "id", about = "Manage DHttp identities")]
     Identity(genmeta_identity::Cli),
-    /// View installed network declarations and manage direct Owner approvals
-    Network(install::network::Options),
     #[command(flatten)]
     Package(PackageCommand),
     #[command(flatten)]
@@ -62,7 +60,7 @@ enum PackageCommand {
         /// Show readable package details with --list
         #[arg(short = 'v', long, requires = "list", conflicts_with_all = ["target", "info", "version"])]
         verbose: bool,
-        /// Query an installed package without installing or downloading
+        /// Inspect an installed package, its dependencies and declared domains
         #[arg(long,value_name="NAME",conflicts_with_all=["target","list","version"])]
         info: Option<String>,
         /// Local identity hosting the packages (defaults to the configured identity)
@@ -163,7 +161,6 @@ async fn run(options: Options) -> Result<(), Error> {
         Options::Discover(options) => genmeta_discover::run(options).await,
         Options::Doctor { options } => genmeta_doctor::run(options).await?,
         Options::Identity(options) => genmeta_identity::run(options).await?,
-        Options::Network(options) => install::network::run(options).await?,
         Options::Package(command) => match command {
             PackageCommand::Install {
                 target,

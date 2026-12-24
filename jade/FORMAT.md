@@ -92,6 +92,28 @@ Jade also declares `docs.manual` automatically when `docs/manual.md` exists.
 Root README and CHANGELOG files remain project documentation. Their release
 entry points are the URLs in `[docs]`.
 
+## HTTPS destinations
+
+A WAZ v2 package with a Lib may declare up to 100 exact domains. The release
+manifest uses `package.pishoo-version` to exclude hosts before Pishoo 0.9.5.
+The optional top-level `[network]` table precedes `[signature]`.
+
+```toml
+[network]
+version = 1
+domains = ["api.example.com"]
+```
+
+The Lib can connect to declared domains over public HTTPS on port 443.
+A name does not cover its subdomains. IP literals, wildcards, DHttp names and
+duplicates after normalization are invalid. An empty domain list permits no
+ordinary destinations. Omitting the table preserves legacy DHttp addressing.
+
+In `jade.toml`, use `pishoo` in the existing `[package]` table and only
+`domains` in `[network]`. Jade can read an existing unsigned WAZ for
+development deployment. Building and publishing packages with this table
+remain disabled pending the reader and Registry rollout.
+
 ## Manuals
 
 Manuals use English UTF-8 CommonMark Markdown and conventional man-style headings.

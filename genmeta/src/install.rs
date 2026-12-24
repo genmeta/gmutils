@@ -14,8 +14,6 @@ use snafu::{OptionExt, ResultExt, Whatever, ensure_whatever, whatever};
 
 use crate::display;
 
-pub(crate) mod network;
-
 const STORE: &str = match option_env!("PISHOO_REGISTRY_NAME") {
     Some(value) => value,
     None => "store.dhttp.net",
@@ -784,17 +782,6 @@ pub(super) async fn run(
         .await?;
         install_selected(&endpoint, &owner, &pin, current.as_ref(), &release).await?
     };
-    // The installation receipt is final. A separate read must never turn
-    // an installed package into a failed installation or imply an approval.
-    if network::enabled(&pin) && output["updated"] != false {
-        eprintln!("Installation succeeded. Reviewing installed network declarations separately.");
-        if network::review(&endpoint, &owner, &pin, network::Lookup::Installed(&output))
-            .await
-            .is_err()
-        {
-            eprintln!("Network status unknown. Use genmeta network show to review it.");
-        }
-    }
     println!(
         "{}",
         serde_json::to_string(&display::package_output(output))

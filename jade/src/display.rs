@@ -166,7 +166,7 @@ pub(super) fn success(command: &str, machine: bool, verbose: bool, result: Value
             if result["addressing"]["mode"] == "explicit" {
                 writeln!(
                     stdout,
-                    "Addressing:     Bare hostnames use ordinary HTTP/HTTPS and require Owner approval. Check handwritten WASI bindings, older dependencies and dynamically built URLs for DHttp short names."
+                    "Addressing:     Ordinary requests use public HTTPS on port 443 and must match this Lib’s declared domains. Check handwritten WASI bindings, older dependencies and dynamically built URLs for DHttp short names."
                 )?;
             }
             let file = path(&result["file"]);

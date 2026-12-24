@@ -116,10 +116,16 @@ pub(super) fn package_details(package: &Value) -> String {
             lines.push(format!("    {author}/{name} {version}"));
         }
     }
-    if package.get("network").is_some() {
-        let text = crate::install::network::summary(package)
-            .unwrap_or_else(|_| "Network facts unavailable".to_owned());
-        lines.push(format!("  {text}"));
+    if let Some(network) = package.get("network") {
+        lines.push(
+            match (network["version"].as_u64(), network.get("domains")) {
+                (Some(0), None) => "  Network v0: legacy DHttp".into(),
+                (Some(1), Some(Value::Array(domains))) if domains.iter().all(Value::is_string) => {
+                    format!("  Network v1 domains: {}", network["domains"])
+                }
+                _ => "  Network declaration unavailable".into(),
+            },
+        );
     }
     if let Some(endpoints) = package["endpoints"]
         .as_array()

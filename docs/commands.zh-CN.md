@@ -513,6 +513,8 @@ genmeta install --info TARGET [--id NAME]
 | `list` | 查询所选身份服务上的已安装目录 |
 | `info` | 查询所选身份服务上的已安装包和依赖要求 |
 
+`genmeta install --info TARGET` 和 `genmeta install --list --verbose` 会显示宿主返回的网络声明。v0 保留旧版 DHttp 寻址方式。v1 仅允许 Lib 通过公网 HTTPS 443 访问清单中预先声明的精确域名，空列表不允许访问任何普通目标。调整域名需要重新构建并安装该 Lib。
+
 目标名称规则：
 
 - 安装裸名时，已安装则沿用已安装作者；首次安装跨作者查询精确同名包，只有一个作者时自动选择，多个作者时列出候选并要求填写 `AUTHOR/NAME`，不优先官方作者。显式 `std.dhttp.net` 保留旧包兼容。

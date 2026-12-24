@@ -316,6 +316,11 @@ genmeta uninstall alice.smith.dhttp.net/message --id alice.smith
 
 Package identity is `author/name`. Each release keeps its App and Lib together. A `.waz` is a standard WAZ v2 ZIP and may contain a backend, static pages, or both, with one version and signature. Markdown manuals travel with the release and README and CHANGELOG links are declared in `[docs]`. See the [WAZ format](jade/FORMAT.md). `install --list`, `install --info` and `uninstall` query the selected identity's Pishoo service. Full package IDs must match the installed publisher.
 
+`genmeta install --info NAME` and `genmeta install --list --verbose` show the network
+declaration reported by Pishoo. Version 0 retains legacy DHttp addressing.
+Version 1 allows public HTTPS on port 443 for the exact domains declared by the Lib.
+An empty list allows no ordinary destinations. Changing the list requires a new build.
+
 `genmeta uninstall NAME --version MAJOR.MINOR.PATCH` removes only the specified release on Pishoo 0.9.5 or later. The CLI stops before deletion on older hosts. Without `--version`, uninstall removes all installed versions of each named package. If a remaining dependency would break, Pishoo rejects the removal. For a cycle, name all packages you intend to remove together. Uninstall retains business data and access rules.
 
 `install --list` prints a compact table with name, author and version. Add
