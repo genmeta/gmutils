@@ -1,6 +1,10 @@
 #![cfg(feature = "archive")]
 
-use std::{env, fs, path::PathBuf};
+use std::{
+    env, fs,
+    io::{Cursor, Write},
+    path::PathBuf,
+};
 
 use jade_waz::{
     archive::{
@@ -17,8 +21,7 @@ fn vectors() -> Value {
 }
 
 // The isolated fixtures are unsigned parser inputs, never release evidence.
-// Use the locked ZIP writer so every consumer can inspect the same bytes.
-fn isolated(case: &Value) -> Vec<u8> {
+fn isolated_files(case: &Value) -> Files {
     let (runtime, path, bytes) = if case["web"] == true {
         ("web = 'web'", "web/index.html", b"demo".as_slice())
     } else {
@@ -41,11 +44,27 @@ fn isolated(case: &Value) -> Vec<u8> {
     if let Some(block) = case["network"].as_str() {
         manifest.push_str(&format!("[network]\n{block}\n"));
     }
-    waz_write(&Files::from([
+    Files::from([
         ("manifest.toml".into(), manifest.into_bytes()),
         (path.into(), bytes.to_vec()),
-    ]))
-    .unwrap()
+    ])
+}
+
+// The original corpus has the Unix creator byte in every central-directory
+// entry. zip defaults to DOS on Windows, even with explicit Unix permissions.
+fn fixture_archive(files: &Files) -> Vec<u8> {
+    let options = zip::write::SimpleFileOptions::default()
+        .system(zip::System::Unix)
+        .compression_method(zip::CompressionMethod::Deflated)
+        .compression_level(Some(6))
+        .last_modified_time(zip::DateTime::default())
+        .unix_permissions(0o644);
+    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, bytes) in files {
+        writer.start_file(name, options).unwrap();
+        writer.write_all(bytes).unwrap();
+    }
+    writer.finish().unwrap().into_inner()
 }
 
 #[test]
@@ -53,13 +72,21 @@ fn isolated_network_archives() {
     let cases = vectors();
     for case in cases["isolated"].as_array().unwrap() {
         let id = case["id"].as_str().unwrap();
-        let bytes = isolated(case);
+        let input = isolated_files(case);
+        let bytes = fixture_archive(&input);
         assert_eq!(
             format!("{:x}", Sha256::digest(&bytes)),
             case["sha256"],
             "{id}"
         );
         let files = waz_read(&bytes).unwrap();
+        assert_eq!(files, input, "{id}");
+        // The production writer must preserve the same contents on every OS.
+        assert_eq!(
+            waz_read(&waz_write(&input).unwrap()).unwrap(),
+            input,
+            "{id}"
+        );
         let doc = waz_manifest(&files).unwrap();
         assert_eq!(
             waz_layout(&files, &doc).is_ok(),
@@ -159,7 +186,7 @@ fn network_is_covered_by_the_original_signed_payload() {
             .iter()
             .find(|case| case["id"] == id)
             .unwrap();
-        waz_read(&isolated(case)).unwrap()
+        waz_read(&waz_write(&isolated_files(case)).unwrap()).unwrap()
     };
     let files = sample("exact");
     let digest = waz_payload(&files).unwrap();
@@ -199,7 +226,7 @@ fn network_floor_cannot_admit_a_prerelease_of_the_first_host() {
         assert!(req.matches(&earlier));
         assert!(!excludes_older_hosts(raw, &floor));
 
-        let legacy = isolated(&serde_json::json!({"requirement":raw}));
+        let legacy = waz_write(&isolated_files(&serde_json::json!({"requirement":raw}))).unwrap();
         let files = waz_read(&legacy).unwrap();
         let (_, mode) = read_manifest_with_network(&files, &floor).unwrap();
         assert_eq!(mode, Network::Legacy);
