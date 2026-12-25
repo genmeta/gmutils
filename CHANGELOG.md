@@ -2,9 +2,14 @@
 
 ## [0.9.5] - Unreleased
 
+- Read explicit HTTP and HTTPS origins including IP addresses and custom ports. Display the selected release’s declaration in genmeta. Jade still blocks building and publishing packages with new network declarations.
 - Bundle Jade 0.1.5 with persistent deploy and undeploy commands and a published SDK for new projects.
 - Use the authenticated host version for default package discovery on Pishoo 0.9.5 and later. Check the installed version before committing an independent update.
 - Share WAZ parsing with Pishoo and Registry through jade-waz 0.1.0. Preserve exact v1 dependencies and Cargo-compatible v2 requirements.
+
+## [0.9.4] - 2026-12-11
+
+- Bundle Jade 0.1.4 and use the unified host package management API.
 
 ## [0.9.3] - 2026-12-10
 

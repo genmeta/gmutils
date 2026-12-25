@@ -92,22 +92,31 @@ Jade also declares `docs.manual` automatically when `docs/manual.md` exists.
 Root README and CHANGELOG files remain project documentation. Their release
 entry points are the URLs in `[docs]`.
 
-## HTTPS destinations
+## Network declaration
 
-A WAZ v2 package with a Lib may declare up to 100 exact domains. The release
+A WAZ v2 package with a Lib may declare up to 100 exact destinations. The release
 manifest uses `package.pishoo-version` to exclude hosts before Pishoo 0.9.5.
 The optional top-level `[network]` table precedes `[signature]`.
 
 ```toml
 [network]
 version = 1
-domains = ["api.example.com"]
+domains = ["api.example.com", "http://192.168.1.20:8080", "https://[fd00::1]:8443"]
 ```
 
-The Lib can connect to declared domains over public HTTPS on port 443.
-A name does not cover its subdomains. IP literals, wildcards, DHttp names and
-duplicates after normalization are invalid. An empty domain list permits no
-ordinary destinations. Omitting the table preserves legacy DHttp addressing.
+A bare domain permits public HTTPS on port 443. Each explicit HTTP or HTTPS
+origin permits one scheme, host and TCP port (1–65535). Port 80 for HTTP
+and port 443 for HTTPS are implicit. HTTPS on a DNS name at port 443
+normalizes to the bare domain. List each subdomain separately.
+
+Use an explicit origin for an IPv4 or bracketed IPv6 address, including LAN
+and loopback services. Ordinary DNS names require public addresses. An explicit
+localhost origin is restricted to loopback. Plain HTTP is unencrypted.
+HTTPS checks the name or IP in the server certificate.
+
+Bare IPs, wildcards, DHttp names, credentials, paths, queries, fragments and
+duplicates after normalization are invalid. An empty list blocks ordinary
+outbound traffic. Omitting the table preserves legacy DHttp addressing.
 
 In `jade.toml`, use `pishoo` in the existing `[package]` table and only
 `domains` in `[network]`. Jade can read an existing unsigned WAZ for

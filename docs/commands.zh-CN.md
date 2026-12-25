@@ -54,7 +54,7 @@ genmeta --version
 | `genmeta update` | 按宿主支持的协议更新已安装的包 | 同上，且包已安装 |
 | `genmeta uninstall` | 卸载指定版本或明确列出的包，保留数据 | 本地身份的 Pishoo 已运行并启用 |
 | `genmeta install --list` | 列出已安装的 App、Lib | 同上 |
-| `genmeta install --info` | 查看已安装包及其精确依赖 | 同上 |
+| `genmeta install --info` | 查看已安装包及其依赖要求 | 同上 |
 | `genmeta version` | 查看主程序版本 | 无 |
 
 ## 申请名字时安装 Workspace
@@ -513,7 +513,7 @@ genmeta install --info TARGET [--id NAME]
 | `list` | 查询所选身份服务上的已安装目录 |
 | `info` | 查询所选身份服务上的已安装包和依赖要求 |
 
-`genmeta install --info TARGET` 和 `genmeta install --list --verbose` 会显示宿主返回的网络声明。v0 保留旧版 DHttp 寻址方式。v1 仅允许 Lib 通过公网 HTTPS 443 访问清单中预先声明的精确域名，空列表不允许访问任何普通目标。调整域名需要重新构建并安装该 Lib。
+`genmeta install --info TARGET` 和 `genmeta install --list --verbose` 会显示宿主返回的网络声明。v0 保留旧版 DHttp 寻址方式。v1 中裸域名仅允许公网 HTTPS 443。明文 HTTP、指定端口或 IP 直连需声明完整来源，例如 `http://192.168.1.20:8080`。空列表禁止普通出站。变更目标需要重新构建和安装，详见 [WAZ 网络声明](../jade/FORMAT.md#network-declaration)。
 
 目标名称规则：
 
@@ -540,7 +540,7 @@ genmeta uninstall hello --id alice.smith
 
 安装和更新只接受商店已发布版本，不支持直接安装本地 `.waz`、URL 或匿名安装。所有命令均需本地身份凭据及其已启用、可达的 Pishoo；`list`、`info`、`uninstall` 查询的是身份服务，不是商店。
 
-安装、更新与单包卸载的成功结果以 JSON 写 stdout，多包卸载输出已卸载的包名。`install --list` 显示紧凑表格，`--verbose` 和 `install --info` 显示可读的元数据、依赖与 API。进度和诊断写 stderr。含 App 的安装结果包含 `entry_url`。商店版本解析期限为 120 秒，安装请求最多等待 15 分钟。中断或超时可能意味着结果未知，CLI 不自动重试写操作；先检查已安装目录和服务日志。父包安装失败时，此前已安装的依赖会保留。
+安装、更新与单包卸载的成功结果以 JSON 写 stdout，多包卸载输出已卸载的包名。`install --list` 显示紧凑表格，`--verbose` 和 `install --info` 显示可读的元数据、依赖与 API。进度和诊断写 stderr。含 App 的安装结果包含 `entry_url`。商店版本解析期限为 120 秒，安装请求最多等待 15 分钟。中断或超时可能意味着结果未知，CLI 不自动重试写操作；先检查已安装目录和服务日志。Pishoo 0.9.5 起，宿主在同一事务中登记新依赖和目标包。安装失败保留此前已提交的依赖。
 
 包管理输出中的身份使用 `alice.smith~`，包 ID 使用 `alice.smith~/hello`。新官方作者显示为 `dev.genmeta.tech~/workspace`；仅历史作者 `std.dhttp.net` 简写为 `std/workspace`。Jade 与 genmeta 使用相同的作者显示。应用入口显示为 `https://alice.smith~/app/workspace/`。
 
