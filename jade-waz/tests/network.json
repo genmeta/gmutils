@@ -36,7 +36,7 @@
     {"id":"double-dot","network":"version = 1\ndomains = ['a.example..']","expect":"reject","sha256":"ff749de38ca5fe56c466c886fc1bce0d29fd95dc066e4383cde48c561a767d3c"},
     {"id":"wildcard","network":"version = 1\ndomains = ['*.example.com']","expect":"reject","sha256":"4e70f78b91281c96e66f31b0588173056b688804ae10c685e9c6c67c62eb0c3b"},
     {"id":"port","network":"version = 1\ndomains = ['team.lab:443']","expect":"reject","sha256":"cb5f4de8b8ea29c758487fcfad017daaf975c46993fe567f3c7fa01bf8af52d2"},
-    {"id":"scheme","network":"version = 1\ndomains = ['https://api.example']","expect":"reject","sha256":"97015c86d9e4cd2373eb77a403c693d303d597dfd2cd5e7471cd98a0446a7210"},
+    {"id":"scheme","network":"version = 1\ndomains = ['https://api.example']","expect":["api.example"],"sha256":"97015c86d9e4cd2373eb77a403c693d303d597dfd2cd5e7471cd98a0446a7210"},
     {"id":"path","network":"version = 1\ndomains = ['api.example/v1']","expect":"reject","sha256":"d58c650de9c9ec26ff2943b603b2e5acd92686e6cb9ca4c2731475b4357bff6a"},
     {"id":"userinfo","network":"version = 1\ndomains = ['a@api.example']","expect":"reject","sha256":"7878ad42c4e805ee54340703b6ae16b4d191d5c75a8864f6963e2529be66b6e2"},
     {"id":"encoded","network":"version = 1\ndomains = ['api%2eexample']","expect":"reject","sha256":"f393adaa8a8c665680e8a898d25a1589727c1e0a80ed29b1f72078351174fd70"},

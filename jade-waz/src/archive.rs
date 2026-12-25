@@ -352,6 +352,55 @@ pub fn network_domain(raw: &str) -> WazResult<String> {
     Ok(name)
 }
 
+/// Canonical key for a single declared HTTP origin. Bare DNS names retain
+/// their original HTTPS:443 meaning. Do not accept URL parser shortcuts
+/// such as credentials, paths, escaped hosts or alternate IPv4 spellings.
+pub fn network_target(raw: &str) -> WazResult<String> {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    let Some((scheme, authority)) = raw.split_once("://") else {
+        return network_domain(raw);
+    };
+    let (scheme, default) = match scheme.to_ascii_lowercase().as_str() {
+        "http" => ("http", 80),
+        "https" => ("https", 443),
+        _ => return Err("invalid network scheme".into()),
+    };
+    if authority.is_empty() || authority.contains(['/', '?', '#', '%', '@', '\\']) {
+        return Err("expected a network origin without credentials, path or query".into());
+    }
+    let (host, suffix, literal) = if let Some(raw) = authority.strip_prefix('[') {
+        let (addr, suffix) = raw.split_once(']').ok_or("invalid IPv6 literal")?;
+        let host = match addr.parse::<Ipv6Addr>()?.to_canonical() {
+            IpAddr::V4(v4) => v4.to_string(),
+            IpAddr::V6(v6) => format!("[{v6}]"),
+        };
+        (host, suffix, true)
+    } else {
+        let (host, suffix) = authority.split_at(authority.find(':').unwrap_or(authority.len()));
+        match host.parse::<Ipv4Addr>() {
+            Ok(v4) => (v4.to_string(), suffix, true),
+            Err(_) => (network_domain(host)?, suffix, false),
+        }
+    };
+    let port = if suffix.is_empty() {
+        default
+    } else {
+        suffix
+            .strip_prefix(':')
+            .filter(|s| s.bytes().all(|c| c.is_ascii_digit()))
+            .and_then(|s| s.parse::<u16>().ok())
+            .filter(|&port| port != 0)
+            .ok_or("invalid network port")?
+    };
+    Ok(if port != default {
+        format!("{scheme}://{host}:{port}")
+    } else if !literal && scheme == "https" {
+        host
+    } else {
+        format!("{scheme}://{host}")
+    })
+}
+
 /// Opt-in reader. The caller supplies the first stable host with full network
 /// support, never a value taken from the archive or the currently running host.
 /// Reading does not authorize publication, installation or access to a target.
@@ -394,7 +443,7 @@ pub fn read_manifest_with_network(
     }
     let domains = entries
         .iter()
-        .map(|item| network_domain(item.as_str().ok_or("network domains must be strings")?))
+        .map(|item| network_target(item.as_str().ok_or("network targets must be strings")?))
         .collect::<WazResult<Vec<_>>>()?;
     let mut seen = std::collections::HashSet::new();
     if domains.iter().any(|domain| !seen.insert(domain)) {

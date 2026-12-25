@@ -105,7 +105,7 @@ pub(crate) fn read_manifest(path: &Path) -> Result<(PathBuf, Manifest)> {
         let mut seen = HashSet::new();
         for domain in domains {
             *domain =
-                jade_waz::archive::network_domain(domain).map_err(|e| invalid(&e.to_string()))?;
+                jade_waz::archive::network_target(domain).map_err(|e| invalid(&e.to_string()))?;
             if !seen.insert(domain.as_str()) {
                 return Err(invalid("duplicate network domain"));
             }
