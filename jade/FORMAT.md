@@ -60,7 +60,7 @@ Readers also accept earlier v2 manifests using `backend` and `frontend`.
 The two naming schemes cannot be mixed in a manifest.
 Unknown manifest, package, and document fields are rejected.
 
-`dependencies` is an explicit array of exact name/version objects, with at most
+`dependencies` is an explicit array of package names and version requirements, with at most
 100 entries. A nonempty TOML dependency list may use tables.
 
 ```toml
@@ -68,6 +68,10 @@ Unknown manifest, package, and document fields are rejected.
 name = "std/profile"
 version = "0.3.1"
 ```
+
+All WAZ v2 dependencies use Cargo requirements, including previously published
+archives. A bare `0.3.1` is equivalent to `^0.3.1`. Use `=0.3.1` for a pin.
+A WAZ v1 dependency always refers to the exact published version.
 
 Local dependency `path` values belong to `jade.toml` and are omitted from releases.
 Historical author-qualified dependencies retain their exact identity checks.
@@ -87,6 +91,37 @@ and without credentials. Source `jade.toml` accepts the same `[docs]` declaratio
 Jade also declares `docs.manual` automatically when `docs/manual.md` exists.
 Root README and CHANGELOG files remain project documentation. Their release
 entry points are the URLs in `[docs]`.
+
+## Network declaration
+
+A WAZ v2 package with a Lib may declare up to 100 exact destinations. The release
+manifest uses `package.pishoo-version` to exclude hosts before Pishoo 0.9.5.
+The optional top-level `[network]` table precedes `[signature]`.
+
+```toml
+[network]
+version = 1
+domains = ["api.example.com", "http://192.168.1.20:8080", "https://[fd00::1]:8443"]
+```
+
+A bare domain permits public HTTPS on port 443. Each explicit HTTP or HTTPS
+origin permits one scheme, host and TCP port (1–65535). Port 80 for HTTP
+and port 443 for HTTPS are implicit. HTTPS on a DNS name at port 443
+normalizes to the bare domain. List each subdomain separately.
+
+Use an explicit origin for an IPv4 or bracketed IPv6 address, including LAN
+and loopback services. Ordinary DNS names require public addresses. An explicit
+localhost origin is restricted to loopback. Plain HTTP is unencrypted.
+HTTPS checks the name or IP in the server certificate.
+
+Bare IPs, wildcards, DHttp names, credentials, paths, queries, fragments and
+duplicates after normalization are invalid. An empty list blocks ordinary
+outbound traffic. Omitting the table preserves legacy DHttp addressing.
+
+In `jade.toml`, use `pishoo` in the existing `[package]` table and only
+`domains` in `[network]`. Jade can read an existing unsigned WAZ for
+development deployment. Building and publishing packages with this table
+remain disabled pending the reader and Registry rollout.
 
 ## Manuals
 

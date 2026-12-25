@@ -17,6 +17,7 @@ pub mod endpoint;
 pub mod home;
 mod install_credentials;
 pub mod local_identity;
+pub mod management;
 pub mod network;
 
 /// Render DHTTP identities and links using the trailing tilde shorthand.

@@ -157,7 +157,7 @@ fn package_manager_uses_bun_locks_and_rejects_ambiguous_locks() {
 }
 
 #[test]
-fn dependencies_are_exact_names_without_authors_or_published_paths() {
+fn dependencies_preserve_requirements_without_authors_or_published_paths() {
     let root = tempfile::tempdir().unwrap();
     std::fs::write(root.path().join("index.html"), "app").unwrap();
     let manifest = "[package]\nname='parent'\nversion='1.0.0'\ndescription='Test'\nlicense='MIT'\n[[dependencies]]\nname='child'\nversion='2.0.0'\npath='../child'\n";

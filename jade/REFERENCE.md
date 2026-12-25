@@ -84,8 +84,8 @@ automatically migrated or removed.
 
 ## Identity selection
 
-Jade's `create`, `run`, `build` and `publish` commands have no `--id` option.
-Creation writes no author and reads no credentials. Run and build both use the
+Jade's `create`, `build` and `publish` commands have no `--id` option.
+Creation writes no author and reads no credentials. Build and deploy use the
 exact `package.author` when configured. Otherwise they select the `dev` child of
 the DHTTP default main name, retaining an existing development child. A default
 of `dev.wang` selects `dev.dev.wang`; defaults `dev.dev.wang` and `dev.alex.chen`
@@ -102,14 +102,14 @@ author = "dev.alex.chen"
 Short names and full `.dhttp.net` names are equivalent. Configured authors never
 gain or lose `dev.`. Identity selection does not write back to `jade.toml` or save
 Jade-specific preferences. With no author, keep the global default unchanged
-between run and build to use the same identity. A later default change does not
+between deployment and removal to use the same identity. A later default change does not
 change the author of an existing WAZ.
 
 | Command | Identity source | Required credentials |
 | --- | --- | --- |
 | `create` | None | None |
-| `run` | Configured author, otherwise default development identity | Ordinary hosting credentials |
-| `build` | Same selection as run; recorded in WAZ | None |
+| `build` | Configured author or default development identity, recorded in WAZ | None |
+| `deploy`, `undeploy` | Local caller selected below | Ordinary caller credentials |
 | `publish` with a WAZ | Built author | Matching developer signing/upload credentials |
 | Interactive publish without a build | Configured author, otherwise default development identity | Guides setup, then asks for build |
 
@@ -118,63 +118,73 @@ An explicit file is independent of the current project and default identity.
 The visitor accessing a running application chooses a client identity independently
 of the author and host.
 
-## Run locally
+## Deploy a development build
 
-```sh
-jade run [PATH] [--fresh]
+```text
+jade deploy [TARGET] [--id NAME] [--path PATH]
+jade undeploy [TARGET] [--id NAME] [--path PATH]
 ```
 
-Run hosts the application on the configured author or default development identity.
-Install ordinary credentials for this name first; local run requires no developer
-certificate, subscription or payment. Jade enables the identity's normal listener
-using `pishoo configure`, without changing the default identity or starting another
-daemon. Run builds and watches a local snapshot; it does not create or modify the
-release WAZ. Build explicitly after source changes to publish a new snapshot.
-Changing `package.author` while run is watching requires restarting run to use
-the new identity; previous local files stay in place until cleanup or replacement.
+| Command | Target | Caller |
+| --- | --- | --- |
+| `jade deploy` | Local WAZ author | Local WAZ author |
+| `jade deploy --id bob.lee` | bob.lee | bob.lee |
+| `jade deploy dev.alex.chen` | dev.alex.chen | Exact DHTTP default |
+| `jade deploy dev.alex.chen --id bob.lee` | dev.alex.chen | bob.lee |
 
-App URLs are `/app/<full-name>/`, standard APIs use `/std<declared-path>`, and
-ordinary APIs use `/<full-name>/...`. Development and installed applications use
-these same paths. Complete names such as `std/comm/message` map directly to
-filesystem directories.
+Run Pishoo with the target identity listening. Only the caller needs local
+credentials. A different caller needs the target owner's
+[explicit deployment grant](README.md#deploy-to-a-running-pishoo-identity).
+The Application deployment permission set combines two named grants on
+`/std/sys/deploy`. POST installs or replaces unsigned development packages.
+DELETE removes the exact development release. Neither method grants the other. Application access, package listing and signed package management
+use separate permissions.
 
-```toml
-[[dependencies]]
-name = "std/profile"
-version = "0.3.1"
-path = "../profile"
+The default path is the current project. A directory or `jade.toml` uses
+the same build and author selection as `jade build`. The target and `--id`
+leave the author unchanged. Use `--path build/hello-0.1.0.waz` to send those
+exact unsigned bytes without rebuilding. A standalone WAZ contains no local
+paths. Deploy from the project directory to include local source dependencies.
 
-[[dependencies]]
-name = "std/comm/message"
-version = "0.3.4"
-```
+Jade builds every reachable `path` project once, resolving paths relative to
+the declaring manifest. A dependency with no explicit author inherits the
+root build author. Each project keeps its own WAZ under `build/`. The upload
+contains the root followed by its local dependencies. Cycles are supported.
 
-Dependencies with `path` are built and watched locally, recursively. Paths resolve
-relative to their declaring `jade.toml`; local name/version must match.
-Dependencies without `path` are installed from the store at the exact declared
-version. Different remote versions can coexist. Dependency cycles and duplicate
-local project names fail explicitly. `path` is omitted from release metadata. Build and publish do not
-recursively build dependencies. Local dependency source trees and nested Jade
-projects are excluded when collecting static frontend resources.
+Pishoo selects compatible installed versions for the remaining dependencies
+and downloads missing releases from its authenticated store, including transitive
+dependencies. The caller only needs deployment permission. Store releases
+must pass normal signature and receipt verification. Standard Libs require
+the corresponding standard publisher as caller.
 
-Jade builds every local project before publishing. Under the identity directory
-lock, each publication atomically replaces the versioned WASM file, publishes its
-versioned frontend directory and selects the App entry. The companion
-`lib/<full-name>.preview/` stores package metadata, ownership and displaced
-resources. Pishoo reads static files on request and caches compiled code by its
-file identity and dependency snapshot.
+Pishoo commits all packages in one transaction and keeps existing data.
+The installation survives Jade exit and Pishoo restart. A new build
+can replace the same development version but cannot overwrite a signed release.
+Jade checks the authenticated host, package ID, version and complete WAZ digest.
+Pending access review leaves the package untouched. If the outcome is unknown,
+check the target before retrying with the same build and dependencies. Jade never retries
+through the store.
 
-Development data belongs to the selected identity. Every version of a package
-uses the same `.volume/<full-name>/` directory, with historical standard names
-retaining their implicit standard root. Ctrl+C/SIGTERM restores only resources
-still owned by this watcher and preserves business data. `--fresh` archives the
-previous data explicitly. A watcher that loses ownership reports
-`E_DEV_REPLACED`; an explicit new `jade run` starts a new preview.
+A development build can coexist with store releases by the same author.
+Choose a different numeric version from all installed store releases.
+Only one development build per package is retained. It becomes active even
+when its version is lower. Repeated deployments replace only the development
+build. All Libs sharing a volume must meet each other's database compatibility
+requirements. Removal restores the saved store default and keeps shared data.
 
-Browser requests may select an installed exact version with
-`Pishoo-Package-Version`. Same-identity WASI HTTP calls use the executing Lib's
-exact dependency bindings. Package versions sharing a database require compatible
-business schemas and read/write behavior.
+## Remove a development build
+
+`jade undeploy` uses the same target and caller selection as `jade deploy`.
+It reads the exact package ID and version from the project or an unsigned
+WAZ. It skips source builds and dependency resolution. For example, use
+`jade undeploy dev.alex.chen --id bob.lee --path build/hello-0.1.0.waz`
+to remove a previous version after editing the project.
+
+The host refuses missing or mismatched releases, signed packages, busy
+releases and removals that would break another package. It retains data,
+access rules and dependencies. To remove an unused local dependency,
+run the command again with `--path` pointing to that dependency's WAZ.
+Jade verifies the host and the removal receipt before reporting success.
 
 ## Create a project
 
@@ -264,10 +274,9 @@ version = "1.2.3"
 path = "../message"
 ```
 
-`jade run` builds and watches dependencies with `path`; dependencies without it
-are installed from the store at the declared version. Local package coordinates
-must match. The path is omitted from release metadata; signed releases retain the
-exact name and version dependency. The store resolves the unique author.
+`jade deploy` builds dependencies with `path` and checks each project's name
+and version against the declaration. Only the name and version requirement
+go into the WAZ. Pishoo resolves any missing dependencies from the store.
 
 Backend discovery replaces the old `[backend]` and `[backend.host]` sections;
 remove them from existing projects. Host capabilities need no purpose declarations.

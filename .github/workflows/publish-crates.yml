@@ -89,6 +89,7 @@ jobs:
 
           # Dependencies must precede dependents for per-crate publication.
           packages=(
+            jade-waz
             genmeta-identity
             genmeta-access
             genmeta-curl

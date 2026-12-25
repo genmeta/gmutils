@@ -8,12 +8,8 @@ pub(crate) fn home() -> Result<DhttpHome> {
 }
 
 pub(crate) fn normalize(name: &str) -> Result<String> {
-    genmeta_identity::home::normalize_name(name).ok_or_else(|| {
-        Error::new(
-            "E_CONFIG_INVALID",
-            format!("Invalid author identity: {name}"),
-        )
-    })
+    genmeta_identity::home::normalize_name(name)
+        .ok_or_else(|| Error::new("E_CONFIG_INVALID", format!("Invalid identity: {name}")))
 }
 
 /// Validate an explicitly selected development child without rewriting its name.
@@ -34,7 +30,7 @@ pub(crate) fn developer_name(name: &str) -> Result<String> {
     Ok(name)
 }
 
-/// Shared identity for source builds and local hosting; never writes the manifest.
+/// Select the WAZ author without modifying the project manifest.
 pub(crate) async fn select(configured: Option<&str>) -> Result<String> {
     if let Some(author) = configured {
         return normalize(author);
@@ -45,16 +41,21 @@ pub(crate) async fn select(configured: Option<&str>) -> Result<String> {
 
 /// Only a default main identity selects a child; an existing dev child stays exact.
 pub(crate) async fn default_developer_name(home: &DhttpHome) -> Result<String> {
+    let name = default_name(home).await?;
+    match developer_name(&name) {
+        Ok(name) => Ok(name),
+        Err(_) => normalize(&format!("dev.{name}")),
+    }
+}
+
+pub(crate) async fn default_name(home: &DhttpHome) -> Result<String> {
     if home.settings_path().try_exists()? {
         let settings = home
             .load_settings()
             .await
             .map_err(|e| Error::new("E_IDENTITY_UNAVAILABLE", e))?;
         if let Some(name) = settings.settings().default_identity_name() {
-            return match developer_name(name.as_full()) {
-                Ok(name) => Ok(name),
-                Err(_) => normalize(&format!("dev.{}", name.as_full())),
-            };
+            return Ok(name.as_full().to_owned());
         }
     }
     Err(Error::new(

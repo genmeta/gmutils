@@ -8,7 +8,7 @@ use std::{
 use clap::Parser;
 use dhttp::resolve::EndpointAddr;
 use dhttp_identity::name::DhttpName as Name;
-use genmeta_identity::{home, network::DnsScheme};
+use genmeta_identity::home;
 use qprotocol::addr_book::Candidate;
 use snafu::{ResultExt, Snafu};
 
@@ -78,7 +78,7 @@ fn selected(patterns: &[BindPattern], device: &str, ip: std::net::IpAddr) -> boo
 
 pub async fn run(options: Options) -> Result<(), Error> {
     init_tracing(options.verb);
-    genmeta_identity::network::init(&[DnsScheme::System, DnsScheme::H3])
+    genmeta_identity::network::init(dhttp::Scope::External.into())
         .await
         .context(error::NetworkSnafu)?;
     if let Some(name) = options.id.as_ref() {

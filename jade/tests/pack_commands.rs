@@ -5,17 +5,15 @@ use std::{
     process::{Command, Output},
 };
 
+use jade_waz::archive;
 use serde_json::json;
 
 #[path = "support/identity.rs"]
 mod test_identity;
 use test_identity::create as identity;
-#[allow(dead_code)]
-#[path = "../src/archive.rs"]
-mod archive;
 
 fn package(bytes: Vec<u8>) -> std::collections::BTreeMap<String, Vec<u8>> {
-    let files = archive::waz_read(&bytes).unwrap();
+    let files = archive::read_v2(&bytes).unwrap();
     archive::waz_layout(&files, &archive::waz_manifest(&files).unwrap()).unwrap();
     files
 }
@@ -73,58 +71,24 @@ fn fails(output: &Output, error: &str) {
     );
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
-fn run_requires_ordinary_credentials_before_configuring_or_building() {
-    for signing_only in [false, true] {
-        let root = tempfile::tempdir().unwrap();
-        let home = root.path().join(".dhttp");
-        let profile = home.join("dev.alex.chen");
-        if signing_only {
-            test_identity::create_named(&home, "dev.alex.chen.dhttp.net");
-            let legacy = profile.join("code-signing/1");
-            std::fs::create_dir_all(&legacy).unwrap();
-            std::fs::write(
-                legacy.join("credentials.json"),
-                serde_json::to_vec(&json!({
-                    "cert_pem":std::fs::read_to_string(profile.join("ssl/fullchain.crt")).unwrap(),
-                    "key_pem":std::fs::read_to_string(profile.join("ssl/privkey.pem")).unwrap(),
-                }))
-                .unwrap(),
-            )
-            .unwrap();
-            std::fs::remove_dir_all(profile.join("ssl")).unwrap();
-        } else {
-            std::fs::create_dir_all(&profile).unwrap();
-            std::fs::write(profile.join(".identity-apply.pending.json"), "pending").unwrap();
-        }
-        project(root.path(), "app", "");
-        let manifest = root.path().join("jade.toml");
-        std::fs::write(
-            &manifest,
-            std::fs::read_to_string(&manifest)
-                .unwrap()
-                .replace("alice.dhttp.net", "dev.alex.chen"),
-        )
-        .unwrap();
-        // Missing hosting credentials must be reported before configuring or building.
-        let output = Command::new(env!("CARGO_BIN_EXE_jade"))
-            .env("HOME", root.path())
-            .env("DHTTP_HOME", &home)
-            .env("PISHOO_BIN", root.path().join("missing-pishoo"))
+fn removed_commands_never_build_or_deploy() {
+    let root = tempfile::tempdir().unwrap();
+    project(root.path(), "app", "");
+    for args in [
+        vec!["run"],
+        vec!["run", "--fresh"],
+        vec!["deploy", "--fresh"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_jade"))
             .current_dir(root.path())
-            .args(["--json", "run"])
+            .arg("--json")
+            .args(args)
             .output()
             .unwrap();
-        assert!(!output.status.success());
-        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(result["error"]["code"], "E_IDENTITY_UNAVAILABLE");
-        assert_eq!(
-            result["error"]["hint"],
-            "Run `genmeta identity apply dev.alex.chen`, then retry `jade run`."
-        );
-        assert!(!profile.join(".volume").exists());
-        assert!(!profile.join("dev").exists());
+        assert_eq!(out.status.code(), Some(2));
+        fails(&out, "E_USAGE");
+        assert!(!root.path().join("build").exists());
     }
 }
 
@@ -161,6 +125,9 @@ fn jade_create_static_scaffolds_a_package_that_builds_without_credentials() {
     assert!(config.get("frontend").is_none());
     assert!(config.get("backend").is_none());
     assert!(app.join("public/index.html").is_file());
+    let guide = std::fs::read_to_string(app.join("README.md")).unwrap();
+    assert!(guide.contains("jade deploy"));
+    assert!(!guide.contains("jade run") && !guide.contains("--fresh"));
     assert_eq!(
         std::fs::read_to_string(app.join(".gitignore")).unwrap(),
         "/build/\n"
@@ -415,6 +382,11 @@ fn app_and_lib_build_unsigned_packages_offline_without_credentials_or_a_host() {
         let envelope: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
         let summary = &envelope["result"];
         assert_eq!(summary["id"], "alice~/hello");
+        if kind == "app" {
+            assert!(summary.get("addressing").is_none());
+        } else {
+            assert_eq!(summary["addressing"], json!({"mode":"legacy"}));
+        }
         assert_eq!(
             summary["file"],
             std::fs::canonicalize(&output)
@@ -427,7 +399,7 @@ fn app_and_lib_build_unsigned_packages_offline_without_credentials_or_a_host() {
             summary["package_sha256"],
             format!("{:x}", Sha256::digest(&bytes))
         );
-        let files = archive::waz_read(&bytes).unwrap();
+        let files = archive::read_v2(&bytes).unwrap();
         let release: toml::Value =
             toml::from_str(std::str::from_utf8(&files["manifest.toml"]).unwrap()).unwrap();
         assert_eq!(release["package"]["author"].as_str(), Some("alice"));
@@ -447,6 +419,40 @@ fn app_and_lib_build_unsigned_packages_offline_without_credentials_or_a_host() {
             assert!(!files.keys().any(|path| path.starts_with("docs/")));
         }
     }
+}
+
+#[test]
+fn backend_build_explains_legacy_addressing_without_rewriting_sources_or_waz() {
+    let temp = tempfile::tempdir().unwrap();
+    let input = temp.path().join("lib");
+    project(&input, "lib", "");
+    let manifest = input.join("jade.toml");
+    let source = std::fs::read_to_string(&manifest).unwrap();
+    let built = Command::new(env!("CARGO_BIN_EXE_jade"))
+        .current_dir(&input)
+        .arg("build")
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{built:?}");
+    let report = String::from_utf8(built.stdout).unwrap();
+    assert!(report.contains("Bare hostnames resolve as DHttp identities"));
+    assert!(report.contains("Ordinary HTTP/HTTPS is disabled"));
+    assert_eq!(std::fs::read_to_string(&manifest).unwrap(), source);
+    let file = input.join("build/hello-1.0.0.waz");
+    let original = std::fs::read(&file).unwrap();
+    let files = package(original.clone());
+    assert!(
+        archive::waz_manifest(&files)
+            .unwrap()
+            .get("network")
+            .is_none()
+    );
+
+    let explicit = format!("{source}\n[network]\ndomains = []\n");
+    std::fs::write(&manifest, &explicit).unwrap();
+    fails(&pack(&temp.path().join("home"), &input, &[]), "[network]");
+    assert_eq!(std::fs::read_to_string(&manifest).unwrap(), explicit);
+    assert_eq!(std::fs::read(file).unwrap(), original);
 }
 
 #[test]
@@ -978,7 +984,7 @@ fn invalid_wasm_fails_but_broken_signing_credentials_do_not_block_build() {
         String::from_utf8_lossy(&output.stderr)
     );
     let bytes = std::fs::read(app.join("build/hello-1.0.0.waz")).unwrap();
-    let files = archive::waz_read(&bytes).unwrap();
+    let files = archive::read_v2(&bytes).unwrap();
     assert!(
         archive::waz_manifest(&files)
             .unwrap()
@@ -1231,7 +1237,7 @@ fn a_main_name_starting_with_dev_never_replaces_its_configured_child() {
 }
 
 #[test]
-fn run_and_build_share_identity_selection_and_publish_keeps_the_built_author() {
+fn deploy_and_build_share_identity_selection_and_publish_keeps_the_built_author() {
     for (author, default, expected) in [
         (None, None, None),
         (None, Some("alice.smith.dhttp.net"), Some("dev.alice.smith")),
@@ -1281,28 +1287,25 @@ fn run_and_build_share_identity_selection_and_publish_keeps_the_built_author() {
         }
         assert_eq!(std::fs::read_to_string(&manifest).unwrap(), configured);
 
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        {
-            // No credentials or Pishoo are installed: the setup hint exposes
-            // the identity actually selected by the run entry point.
-            let output = Command::new(env!("CARGO_BIN_EXE_jade"))
-                .env("DHTTP_HOME", &home)
-                .env("PISHOO_BIN", root.path().join("missing-pishoo"))
-                .current_dir(&app)
-                .args(["--json", "run"])
-                .output()
-                .unwrap();
-            let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-            assert!(!output.status.success());
-            if let Some(expected) = expected {
-                assert_eq!(result["error"]["code"], "E_IDENTITY_UNAVAILABLE");
-                assert_eq!(
-                    result["error"]["hint"],
-                    format!("Run `genmeta identity apply {expected}`, then retry `jade run`.")
-                );
-            } else {
-                assert_eq!(result["error"]["code"], "E_IDENTITY_REQUIRED");
-            }
+        let output = Command::new(env!("CARGO_BIN_EXE_jade"))
+            .env("DHTTP_HOME", &home)
+            .current_dir(&app)
+            .args(["--json", "deploy"])
+            .output()
+            .unwrap();
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(!output.status.success());
+        if let Some(expected) = expected {
+            assert_eq!(result["error"]["code"], "E_IDENTITY_UNAVAILABLE");
+            assert!(
+                result["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains(expected),
+                "{result}"
+            );
+        } else {
+            assert_eq!(result["error"]["code"], "E_IDENTITY_REQUIRED");
         }
 
         if let Some(expected) = expected {

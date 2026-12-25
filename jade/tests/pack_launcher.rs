@@ -6,10 +6,8 @@ use std::{
     process::{Command, Output},
 };
 
+use jade_waz::archive;
 use serde_json::{Value, json};
-#[allow(dead_code)]
-#[path = "../src/archive.rs"]
-mod archive;
 #[path = "support/identity.rs"]
 mod test_identity;
 
@@ -299,7 +297,7 @@ fn rust_source_embeds_existing_openapi_without_losing_schemas_or_failed_rebuilds
     let result: Value = serde_json::from_slice(&built.stdout).unwrap();
     let file = Path::new(result["result"]["file"].as_str().unwrap());
     let before = std::fs::read(file).unwrap();
-    let files = archive::waz_read(&before).unwrap();
+    let files = archive::read_v2(&before).unwrap();
     let atom = archive::waz_backend(&files).unwrap();
     let documents = wasmparser::Parser::new(0)
         .parse_all(atom)

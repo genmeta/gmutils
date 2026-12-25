@@ -1,6 +1,45 @@
 use super::*;
 
 #[test]
+fn package_compat_is_in_the_component_once() {
+    let mut wasm = b"\0asm\x0d\0\x01\0".to_vec();
+    embed_compat(&mut wasm, Some(">=0.3.8"), "0.3.9").unwrap();
+    assert!(wasm.ends_with(b"pishoo:db-lib-versions>=0.3.8"));
+    let original = wasm.clone();
+    embed_compat(&mut wasm, None, "0.3.9").unwrap();
+    embed_compat(&mut wasm, Some(">=0.3.8"), "0.3.9").unwrap();
+    assert_eq!(wasm, original);
+    assert!(embed_compat(&mut wasm, Some("^0.3.9"), "0.3.9").is_err());
+    wasm.extend_from_within(8..);
+    assert!(embed_compat(&mut wasm, None, "0.3.9").is_err());
+}
+
+#[test]
+fn jade_short_requirements_keep_the_waz_host_field() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let file = root.join("jade.toml");
+    let base = "[package]\nname='hello'\nversion='0.3.9'\ndescription='Test'\nlicense='MIT'\npishoo='>=0.9.5'\n";
+    std::fs::write(root.join("index.html"), "hello").unwrap();
+    std::fs::write(&file, format!("{base}compat='>=0.3.8'")).unwrap();
+    assert!(crate::project::read(root).is_err());
+    std::fs::write(root.join("lib.wasm"), []).unwrap();
+    let (_, config) = crate::project::read(root).unwrap();
+    assert_eq!(config.package.compat.as_deref(), Some(">=0.3.8"));
+    let doc = config.release_manifest("alice.dhttp.net");
+    assert_eq!(doc["package"]["pishoo-version"], ">=0.9.5");
+    assert!(doc["package"].get("compat").is_none());
+    for invalid in [
+        "compat='>=0.4.0'",
+        "compat='oops'",
+        "pishoo-version='0.9.5'",
+    ] {
+        std::fs::write(&file, format!("{base}{invalid}")).unwrap();
+        assert!(crate::project::read(root).is_err());
+    }
+}
+
+#[test]
 fn promotes_rust_command_sections_before_signing() {
     let program = b"\0asm\x0d\0\x01\0";
     let name = b"pishoo:command/sh";
@@ -102,6 +141,7 @@ async fn static_resources_exclude_local_dependency_projects_and_nested_manifests
     let archive = crate::archive::waz_write(&files).unwrap();
     let packaged = crate::archive::waz_read(&archive).unwrap();
     assert_eq!(packaged["web/index.html"], b"application");
+    assert!(!packaged.contains_key("web/jade.toml"));
     assert_eq!(packaged["web/assets/style.css"], b"body {}");
     assert!(
         !packaged
@@ -153,4 +193,62 @@ async fn new_standard_lib_builds_require_the_std_namespace() {
     .unwrap_err();
     assert_eq!(error.code, "E_CONFIG_INVALID");
     assert!(error.message.contains("std/"));
+}
+
+#[test]
+fn metadata_and_exact_lookup_require_the_same_stable_release() {
+    let original = serde_json::json!({
+        "package": {"author":"alice.dhttp.net","name":"docs","title":"Docs",
+            "description":"Docs","license":"MIT","release-notes":"Release","version":"1.0.0"},
+        "dependencies":[{"name":"notes","version":"1.0.0"}]
+    });
+    for (raw, expected) in [
+        ("0.0.0", true),
+        ("18446744073709551615.0.0", true),
+        ("18446744073709551616.0.0", false),
+        ("1.2.3+build", false),
+        ("1.2.3-rc.1", false),
+        ("01.2.3", false),
+        ("=1.2.3", false),
+        ("^1.2.3", false),
+        ("1.2", false),
+    ] {
+        let mut package = original.clone();
+        package["package"]["version"] = raw.into();
+        assert_eq!(validate_metadata(&package, true).is_ok(), expected, "{raw}");
+        assert_eq!(
+            crate::package::version_path(&package["package"]).is_ok(),
+            expected,
+            "{raw}"
+        );
+        let mut caller = original.clone();
+        caller["dependencies"][0]["version"] = raw.into();
+        assert_eq!(validate_metadata(&caller, true).is_ok(), expected, "{raw}");
+    }
+}
+
+#[test]
+fn dependency_constraints_do_not_change_the_release_identity() {
+    for (raw, valid) in [
+        ("0.1.5", true),
+        ("=0.1.5", true),
+        ("^0.1.5", true),
+        ("^1.2.3", true),
+        ("^1.2", true),
+        ("^01.2.3", false),
+        ("^1.2.3-beta", true),
+        ("^^1.2.3", false),
+    ] {
+        let mut manifest = serde_json::json!({
+            "format":"waz/2", "package":{"author":"alice.dhttp.net","name":"demo","version":"1.0.0",
+            "title":"Demo","description":"Demo","license":"MIT","release-notes":"Test"},
+            "dependencies":[{"name":"std/comm/group","version":raw}]
+        });
+        assert_eq!(validate_metadata(&manifest, true).is_ok(), valid, "{raw}");
+        manifest["package"]["version"] = raw.into();
+        assert_eq!(
+            crate::package::version_path(&manifest["package"]).is_ok(),
+            raw == "0.1.5"
+        );
+    }
 }

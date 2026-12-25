@@ -2,9 +2,13 @@
 use std::{collections::BTreeSet, future::Future, time::Duration};
 
 use dhttp_identity::certificate::OwnerHash;
-use genmeta_identity::home::{DhttpHome, HomeScope, IdentityProfile};
+use genmeta_identity::{
+    home::{DhttpHome, HomeScope, IdentityProfile},
+    management::HostVersion,
+};
 use http::{Response, StatusCode, Uri, header};
 use http_body_util::BodyExt;
+use jade_waz::version::release_version as valid_version;
 use serde_json::{Value, json};
 use snafu::{OptionExt, ResultExt, Whatever, ensure_whatever, whatever};
 
@@ -29,17 +33,7 @@ const PARTIAL: &str = "Dependencies already installed successfully are retained;
 const SERVICE: &str = "Start or enable the correct Pishoo service for the selected identity, and check the installation route and access permissions.";
 
 fn valid_name(name: &str) -> bool {
-    !matches!(name, "list" | "install")
-        && name.len() <= 63
-        && name.split('/').all(|segment| {
-            segment
-                .as_bytes()
-                .first()
-                .is_some_and(u8::is_ascii_lowercase)
-                && segment
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        })
+    !matches!(name, "list" | "install") && jade_waz::valid_package_name(name)
 }
 
 fn qualified(target: &str) -> bool {
@@ -54,11 +48,6 @@ fn package_name(target: &str) -> &str {
     } else {
         target
     }
-}
-
-fn store_id(id: &str) -> String {
-    let (author, name) = id.split_once('/').unwrap();
-    format!("{author}/{name}")
 }
 
 fn valid_target(target: &str) -> bool {
@@ -79,17 +68,6 @@ fn normalize_target(target: &str) -> String {
         return format!("{author}/{name}");
     }
     target.to_owned()
-}
-
-fn valid_version(version: &str) -> bool {
-    let parts: Vec<_> = version.split('.').collect();
-    parts.len() == 3
-        && parts.iter().all(|part| {
-            !part.is_empty()
-                && (part.len() == 1 || !part.starts_with('0'))
-                && part.bytes().all(|b| b.is_ascii_digit())
-                && part.parse::<u64>().is_ok()
-        })
 }
 
 fn valid_hash(value: &Value) -> bool {
@@ -144,10 +122,7 @@ fn validate_release(
             && valid_hash(&value["package_sha256"])
             && valid_hash(&value["author_owner_hash"])
             && value["download_path"]
-                == format!(
-                    "/store/v1/{collection}/{}/versions/{release}/package.waz",
-                    store_id(id)
-                ),
+                == format!("/store/v1/{collection}/{id}/versions/{release}/package.waz"),
         "Invalid store package size, digest, author owner hash, or download path"
     );
     Ok(())
@@ -175,13 +150,19 @@ fn validate_detail(value: &Value) -> Result<(), Whatever> {
     Ok(())
 }
 
-async fn resolve<F, Fut>(target: &str, version: Option<&str>, mut get: F) -> Result<Value, Whatever>
+async fn resolve<F, Fut>(
+    target: &str,
+    version: Option<&str>,
+    host_version: Option<&str>,
+    mut get: F,
+) -> Result<Value, Whatever>
 where
     F: FnMut(String) -> Fut,
     Fut: Future<Output = Result<Vec<u8>, Whatever>>,
 {
     validate_input(target, version)?;
     let collection = "packages";
+    let host_query = host_version.map(|release| format!("pishoo_version={release}"));
     let mut remaining = RESOLUTION_BYTES;
     let id = if qualified(target) {
         target.to_owned()
@@ -192,8 +173,12 @@ where
         let mut page = 1;
         loop {
             let bytes = get(format!(
-                "/store/v1/{collection}?q={}&page={page}&page_size={PAGE_SIZE}",
-                target.replace('/', "%2F")
+                "/store/v1/{collection}?q={}&page={page}&page_size={PAGE_SIZE}{}",
+                target.replace('/', "%2F"),
+                host_query
+                    .as_deref()
+                    .map(|q| format!("&{q}"))
+                    .unwrap_or_default()
             ))
             .await
             .whatever_context("Store resolution incomplete: catalog page request failed")?;
@@ -264,13 +249,12 @@ where
         );
         matches.into_iter().next().unwrap()
     };
-    let path = format!(
-        "/store/v1/{collection}/{}{}",
-        store_id(&id),
-        version
-            .map(|v| format!("/versions/{v}"))
-            .unwrap_or_default()
-    );
+    let base = format!("/store/v1/{collection}/{id}");
+    let path = match (version, host_query) {
+        (Some(v), _) => format!("{base}/versions/{v}"),
+        (None, Some(query)) => format!("{base}?{query}"),
+        (None, None) => base,
+    };
     let bytes = get(path).await.whatever_context(format!(
         "Cannot resolve {}{} from {STORE}",
         display::package_id(&id),
@@ -281,21 +265,34 @@ where
     let value = decode_resolution(&bytes, &mut remaining)?;
     validate_release(&value, Some(&id), version)?;
     validate_detail(&value)?;
+    if let (Some(host), Some(required)) = (host_version, value.get("pishoo_version")) {
+        ensure_whatever!(
+            required
+                .as_str()
+                .and_then(|raw| semver::VersionReq::parse(raw).ok())
+                .is_some_and(|req| semver::Version::parse(host).is_ok_and(|v| req.matches(&v))),
+            "Selected package requires Pishoo {required}; current host is {host}"
+        );
+    }
     Ok(value)
 }
 
 async fn resolve_with_deadline<F, Fut>(
     target: &str,
     version: Option<&str>,
+    host_version: Option<&str>,
     get: F,
 ) -> Result<Value, Whatever>
 where
     F: FnMut(String) -> Fut,
     Fut: Future<Output = Result<Vec<u8>, Whatever>>,
 {
-    tokio::time::timeout(RESOLUTION_TIMEOUT, resolve(target, version, get))
-        .await
-        .whatever_context("Store resolution incomplete: the 120-second deadline was exceeded")?
+    tokio::time::timeout(
+        RESOLUTION_TIMEOUT,
+        resolve(target, version, host_version, get),
+    )
+    .await
+    .whatever_context("Store resolution incomplete: the 120-second deadline was exceeded")?
 }
 
 fn decode_resolution(bytes: &[u8], remaining: &mut usize) -> Result<Value, Whatever> {
@@ -413,12 +410,9 @@ async fn identity(home: &DhttpHome, id: Option<String>) -> Result<IdentityProfil
 }
 
 async fn init_network() -> Result<(), Whatever> {
-    genmeta_identity::network::init(&[
-        genmeta_identity::network::DnsScheme::Mdns,
-        genmeta_identity::network::DnsScheme::H3,
-    ])
-    .await
-    .whatever_context("Failed to initialize the DHTTP network")
+    genmeta_identity::network::init(dhttp::Scope::Internal | dhttp::Scope::External)
+        .await
+        .whatever_context("Failed to initialize the DHTTP network")
 }
 
 fn install_body(release: &Value) -> Value {
@@ -475,6 +469,7 @@ fn host_package_path(target: &str) -> String {
 async fn install(
     endpoint: &dhttp::Endpoint,
     owner: &OwnerHash,
+    pin: &HostVersion,
     release: &Value,
 ) -> Result<Value, Whatever> {
     let host = endpoint
@@ -482,9 +477,13 @@ async fn install(
         .whatever_context("Selected endpoint has no identity")?;
     let bytes = serde_json::to_vec(&install_body(release))
         .whatever_context("Failed to encode installation JSON")?;
-    let (upload, receive) = endpoint
-        .post(uri(host, "/std/sys/pkg/install")?)
-        .owner(owner.clone())
+    let path = if pin.selector().is_some() {
+        "/std/sys/pkg"
+    } else {
+        "/std/sys/pkg/install"
+    };
+    let (upload, receive) = pin
+        .apply(endpoint.post(uri(host, path)?).owner(owner.clone()))
         .header(
             header::ACCEPT,
             http::HeaderValue::from_static("application/json"),
@@ -503,6 +502,7 @@ async fn install(
     verify_remote(&response, host, owner).whatever_context(UNKNOWN)?;
     let status = response.status();
     if status == StatusCode::OK {
+        pin.verify(response.headers()).whatever_context(UNKNOWN)?;
         require_json(&response).whatever_context(UNKNOWN)?;
     }
     let bytes = read_body(response)
@@ -527,36 +527,79 @@ async fn wait_for_install(
 }
 
 // Catalog and mutation requests always authenticate the selected identity service.
+async fn package_list(
+    endpoint: &dhttp::Endpoint,
+    owner: &OwnerHash,
+) -> Result<(Value, HostVersion), Whatever> {
+    let host = endpoint
+        .name()
+        .whatever_context("Selected endpoint has no identity")?;
+    tokio::time::timeout(RESOLUTION_TIMEOUT, async {
+        let response = endpoint
+            .get(uri(host, "/std/sys/pkg/list")?)
+            .owner(owner.clone())
+            .header(
+                header::ACCEPT,
+                http::HeaderValue::from_static("application/json"),
+            )
+            .await
+            .whatever_context(format!(
+                "Cannot query the selected identity service. {SERVICE}"
+            ))?;
+        verify_remote(&response, host, owner)?;
+        ensure_whatever!(
+            response.status() == StatusCode::OK,
+            "Package query failed (HTTP {}); no change was made",
+            response.status()
+        );
+        require_json(&response)?;
+        let pin = HostVersion::from_list(response.headers())
+            .whatever_context("Invalid management capabilities")?;
+        let value: Value = serde_json::from_slice(&read_body(response).await?)
+            .whatever_context("Invalid installed package catalog")?;
+        let items = value
+            .as_array()
+            .whatever_context("Invalid installed package catalog: expected an array")?;
+        for item in items {
+            validate_installed(item, None, host)?;
+        }
+        Ok((value, pin))
+    })
+    .await
+    .whatever_context("Package query timed out; no change was made")?
+}
+
 async fn catalog(
     endpoint: &dhttp::Endpoint,
     owner: &OwnerHash,
-    target: Option<&str>,
+    pin: &HostVersion,
+    target: &str,
     require_removal_support: bool,
     require_signing_support: bool,
 ) -> Result<Option<Value>, Whatever> {
     let host = endpoint
         .name()
         .whatever_context("Selected endpoint has no identity")?;
-    let path = match target {
-        Some(target) => host_package_path(target),
-        None => "/std/sys/pkg/list".to_owned(),
-    };
+    let path = host_package_path(target);
     tokio::time::timeout(RESOLUTION_TIMEOUT, async {
-        let response = endpoint.get(uri(host, &path)?)
-            .owner(owner.clone())
+        let response = pin.apply(endpoint.get(uri(host, &path)?)
+            .owner(owner.clone()))
             .header(header::ACCEPT, http::HeaderValue::from_static("application/json"))
             .await.whatever_context(format!("Cannot query the selected identity service. {SERVICE}"))?;
         verify_remote(&response, host, owner)?;
-        if require_signing_support { require_install_host(response.headers())?; }
         let status = response.status();
+        if status == StatusCode::OK || status == StatusCode::NOT_FOUND {
+            pin.verify(response.headers()).whatever_context("Unexpected Pishoo version")?;
+            if require_signing_support { require_install_host(response.headers())?; }
+        }
         let package_id = response.headers().get("package-id").cloned();
-        if status == StatusCode::NOT_FOUND && let Some(target) = target {
+        if status == StatusCode::NOT_FOUND {
             // An exact hierarchical name takes priority. If absent, retain the
             // historical short-author spelling for installed package commands.
             if !qualified(target) && !target.starts_with("std/") && let Some((author, name)) = target.split_once('/')
                 && let Some(author) = genmeta_identity::home::normalize_name(author) {
                 let qualified_target = format!("{author}/{name}");
-                return Box::pin(catalog(endpoint, owner, Some(&qualified_target), require_removal_support, require_signing_support)).await;
+                return Box::pin(catalog(endpoint, owner, pin, &qualified_target, require_removal_support, require_signing_support)).await;
             }
             return Ok(None);
         }
@@ -566,17 +609,10 @@ async fn catalog(
         let bytes = read_body(response).await?;
         let value: Value = serde_json::from_slice(&bytes)
             .whatever_context("Invalid installed package catalog")?;
-        if let Some(target) = target {
-            validate_installed(&value, Some(target), host)?;
-            if require_removal_support {
-                ensure_whatever!(package_id.as_ref().and_then(|header| header.to_str().ok()) == value["id"].as_str(),
-                    "The service does not support identity-checked removal; update Pishoo before removing this package");
-            }
-        } else {
-            let items = value.as_array().whatever_context("Invalid installed package catalog: expected an array")?;
-            for item in items {
-                validate_installed(item, None, host)?;
-            }
+        validate_installed(&value, Some(target), host)?;
+        if require_removal_support {
+            ensure_whatever!(package_id.as_ref().and_then(|header| header.to_str().ok()) == value["id"].as_str(),
+                "The service does not support identity-checked removal; update Pishoo before removing this package");
         }
         Ok(Some(value))
     }).await.whatever_context("Package query timed out; no package was changed")?
@@ -602,23 +638,22 @@ fn validate_installed(value: &Value, target: Option<&str>, host: &str) -> Result
     Ok(())
 }
 
-async fn remove(
+async fn remove_whole(
     endpoint: &dhttp::Endpoint,
     owner: &OwnerHash,
-    package: &Value,
-) -> Result<Value, Whatever> {
+    pin: &HostVersion,
+    id: &str,
+) -> Result<(), Whatever> {
     let host = endpoint
         .name()
         .whatever_context("Selected endpoint has no identity")?;
-    let id = package["id"].as_str().unwrap();
     let path = host_package_path(id);
     // The host checks the full identity again; a replacement author must
     // never be deleted just because it occupies the same short name.
     let condition =
         http::HeaderValue::from_str(id).whatever_context("Invalid package removal precondition")?;
-    let response = endpoint
-        .delete(uri(host, &path)?)
-        .owner(owner.clone())
+    let response = pin
+        .apply(endpoint.delete(uri(host, &path)?).owner(owner.clone()))
         .header("expected-package-id".parse().unwrap(), condition)
         .await
         .whatever_context(
@@ -626,6 +661,10 @@ async fn remove(
         )?;
     verify_remote(&response, host, owner)?;
     let status = response.status();
+    if status == StatusCode::NO_CONTENT {
+        pin.verify(response.headers())
+            .whatever_context("Removal outcome unknown; check the installed packages")?;
+    }
     let has_content_type = response.headers().contains_key(header::CONTENT_TYPE);
     let bytes = read_body(response).await?;
     ensure_whatever!(
@@ -637,7 +676,7 @@ async fn remove(
         !has_content_type && bytes.is_empty(),
         "Invalid removal receipt: expected an empty 204 without Content-Type"
     );
-    Ok(json!({"id":id,"identity":host,"removed":true,"data_retained":true}))
+    Ok(())
 }
 
 fn choose_release_target<'a>(
@@ -699,10 +738,8 @@ pub(super) async fn run(
         .whatever_context("Selected identity credentials are incomplete or invalid; configure an identity or use --id")?;
     let host = profile.name();
     let owner = local_owner(&endpoint)?;
+    let (packages, pin) = package_list(&endpoint, &owner).await?;
     if operation == "list" {
-        let packages = catalog(&endpoint, &owner, None, false, false)
-            .await?
-            .unwrap();
         println!(
             "{}",
             display::package_list(packages.as_array().unwrap(), verbose)
@@ -713,7 +750,8 @@ pub(super) async fn run(
     let current = catalog(
         &endpoint,
         &owner,
-        Some(target),
+        &pin,
+        target,
         false,
         matches!(operation, "install" | "update"),
     )
@@ -726,17 +764,24 @@ pub(super) async fn run(
         return Ok(());
     }
     let selected = choose_release_target(operation, target, current.as_ref())?;
-    eprintln!(
-        "Resolving package {} from the store for identity {}",
-        display::package_id(selected),
-        display::identity(host)
-    );
-    let release = resolve_with_deadline(selected, version.as_deref(), |path| {
-        let endpoint = &endpoint;
-        async move { store_get(endpoint, &path).await }
-    })
-    .await?;
-    let output = install_selected(&endpoint, &owner, current.as_ref(), &release).await?;
+    let output = if operation == "update" && pin.selector().is_some() {
+        let current = current
+            .as_ref()
+            .whatever_context("Package is not installed")?;
+        update_selected(&endpoint, &owner, &pin, current, version.as_deref()).await?
+    } else {
+        eprintln!(
+            "Resolving package {} from the store for identity {}",
+            display::package_id(selected),
+            display::identity(host)
+        );
+        let release = resolve_with_deadline(selected, version.as_deref(), pin.release(), |path| {
+            let endpoint = &endpoint;
+            async move { store_get(endpoint, &path).await }
+        })
+        .await?;
+        install_selected(&endpoint, &owner, &pin, current.as_ref(), &release).await?
+    };
     println!(
         "{}",
         serde_json::to_string(&display::package_output(output))
@@ -745,9 +790,123 @@ pub(super) async fn run(
     Ok(())
 }
 
+// Only the selected host knows the retained versions, dependency graph and shared volumes.
+fn independent_target(
+    current: &Value,
+    requested: Option<&str>,
+    candidates: &Value,
+) -> Result<Option<Value>, Whatever> {
+    let id = current["id"]
+        .as_str()
+        .whatever_context("Missing installed package ID")?;
+    let (author, name) = id
+        .split_once('/')
+        .whatever_context("Missing installed publisher")?;
+    let from = current["version"]
+        .as_str()
+        .filter(|v| valid_version(v))
+        .whatever_context("Missing installed version")?;
+    ensure_whatever!(
+        current["development"] != true,
+        "Remove the active deployment before updating this package"
+    );
+    let version = match requested {
+        Some(version) => version,
+        None => {
+            let rows = candidates
+                .as_array()
+                .whatever_context("Invalid upgrade list")?;
+            let mut selected = None;
+            for row in rows {
+                let publisher = row["author"]
+                    .as_str()
+                    .whatever_context("Missing upgrade publisher")?;
+                let package = row["name"]
+                    .as_str()
+                    .whatever_context("Missing upgrade package name")?;
+                let next = row["latest_version"]
+                    .as_str()
+                    .filter(|v| valid_version(v))
+                    .whatever_context("Invalid upgrade version")?;
+                if package == name {
+                    ensure_whatever!(publisher == author, "Upgrade publisher changed for {name}");
+                    ensure_whatever!(
+                        row["version"] == from,
+                        "Installed version changed for {name}; refresh before upgrading"
+                    );
+                    ensure_whatever!(
+                        selected.replace(next).is_none(),
+                        "Duplicate upgrade candidate for {name}"
+                    );
+                }
+            }
+            let Some(next) = selected else {
+                return Ok(None);
+            };
+            next
+        }
+    };
+    ensure_whatever!(
+        valid_version(version)
+            && semver::Version::parse(version).ok() > semver::Version::parse(from).ok(),
+        "An independent update requires a version newer than {from}"
+    );
+    Ok(Some(
+        json!({"author":author,"name":name,"version":version,"from_version":from}),
+    ))
+}
+
+async fn update_selected(
+    endpoint: &dhttp::Endpoint,
+    owner: &OwnerHash,
+    pin: &HostVersion,
+    current: &Value,
+    version: Option<&str>,
+) -> Result<Value, Whatever> {
+    let host = endpoint
+        .name()
+        .whatever_context("Selected endpoint has no identity")?;
+    let candidates = if version.is_some() {
+        Value::Null
+    } else {
+        host_exchange(
+            endpoint,
+            owner,
+            pin,
+            http::Method::GET,
+            "/std/sys/pkg?upgradable=true",
+            Vec::new(),
+            "application/json",
+        )
+        .await?
+    };
+    let Some(target) = independent_target(current, version, &candidates)? else {
+        return Ok(
+            json!({"id":current["id"],"version":current["version"],"identity":host,"updated":false}),
+        );
+    };
+    let body = serde_json::to_vec(&target).whatever_context("Failed to encode upgrade")?;
+    let response = host_exchange(
+        endpoint,
+        owner,
+        pin,
+        http::Method::POST,
+        "/std/sys/pkg",
+        body,
+        "application/json",
+    )
+    .await?;
+    success(
+        &response,
+        &json!({"id":current["id"],"version":target["version"],"name":target["name"]}),
+        host,
+    )
+}
+
 async fn install_selected(
     endpoint: &dhttp::Endpoint,
     owner: &OwnerHash,
+    pin: &HostVersion,
     current: Option<&Value>,
     release: &Value,
 ) -> Result<Value, Whatever> {
@@ -769,90 +928,24 @@ async fn install_selected(
         release["version"].as_str().unwrap(),
         display::identity(host)
     );
-    wait_for_install(install(endpoint, owner, release)).await
+    wait_for_install(install(endpoint, owner, pin, release)).await
 }
 
-/// Collect the strongly connected component containing the selected package.
-fn removal_cycle(items: &[Value], selected: &str) -> Result<Vec<String>, Whatever> {
-    use std::collections::{BTreeMap, BTreeSet};
-
-    let mut ids = BTreeMap::new();
-    let mut outgoing = BTreeMap::new();
-    let mut incoming = BTreeMap::<&str, Vec<&str>>::new();
-    for item in items {
-        let id = item["id"].as_str().unwrap_or_default();
-        let name = package_name(id);
-        ensure_whatever!(
-            ids.insert(name, id).is_none(),
-            "Duplicate package name in installed catalog"
-        );
-        let dependencies = item["dependencies"]
-            .as_array()
-            .whatever_context("Missing dependencies in installed package catalog")?;
-        let mut edges = Vec::with_capacity(dependencies.len());
-        for dependency in dependencies {
-            let dependency = dependency["name"]
-                .as_str()
-                .filter(|name| valid_name(name))
-                .whatever_context("Invalid dependency name in installed package catalog")?;
-            edges.push(dependency);
-            incoming.entry(dependency).or_default().push(name);
-        }
-        outgoing.insert(name, edges);
-    }
-    let name = package_name(selected);
+pub(super) async fn uninstall(
+    targets: Vec<String>,
+    id: Option<String>,
+    version: Option<String>,
+) -> Result<(), Whatever> {
     ensure_whatever!(
-        ids.get(name) == Some(&selected),
-        "Installed package changed while reading its dependencies; no package was changed"
+        version.is_none() || targets.len() == 1,
+        "--version requires exactly one package"
     );
-
-    fn reachable<'a>(node: &'a str, edges: &BTreeMap<&'a str, Vec<&'a str>>) -> BTreeSet<&'a str> {
-        let mut seen = BTreeSet::new();
-        let mut pending = vec![node];
-        while let Some(node) = pending.pop() {
-            if seen.insert(node)
-                && let Some(adjacent) = edges.get(node)
-            {
-                pending.extend(adjacent);
-            }
-        }
-        seen
-    }
-
-    let forward = reachable(name, &outgoing);
-    let reverse = reachable(name, &incoming);
-    let component = forward
-        .intersection(&reverse)
-        .copied()
-        .collect::<BTreeSet<_>>();
-    if component.len() < 2 {
-        return Ok(Vec::new());
-    }
-    if component.iter().any(|member| {
-        incoming
-            .get(member)
-            .into_iter()
-            .flatten()
-            .any(|depender| !component.contains(depender))
-    }) {
-        whatever!(
-            "The dependency cycle for {} is required by another installed package; no package was changed",
-            display::package_id(selected)
-        );
-    }
-    Ok(component
-        .into_iter()
-        .map(|name| ids[name].to_owned())
-        .collect())
-}
-
-pub(super) async fn uninstall(targets: Vec<String>, id: Option<String>) -> Result<(), Whatever> {
     let targets = targets
         .into_iter()
         .map(|target| normalize_target(&target))
         .collect::<Vec<_>>();
     for target in &targets {
-        validate_input(target, None)?;
+        validate_input(target, version.as_deref())?;
     }
     let home = DhttpHome::load(HomeScope::User)
         .whatever_context("Failed to load the identity home; configure an identity or use --id")?;
@@ -861,67 +954,86 @@ pub(super) async fn uninstall(targets: Vec<String>, id: Option<String>) -> Resul
     let endpoint = genmeta_identity::endpoint::load_with_ocsp(profile.path()).await
         .whatever_context("Selected identity credentials are incomplete or invalid; configure an identity or use --id")?;
     let owner = local_owner(&endpoint)?;
-    uninstall_packages(&endpoint, &owner, &targets).await
+    let output = uninstall_packages(&endpoint, &owner, &targets, version.as_deref()).await?;
+    println!("{output}");
+    Ok(())
 }
 
 async fn uninstall_packages(
     endpoint: &dhttp::Endpoint,
     owner: &OwnerHash,
     targets: &[String],
-) -> Result<(), Whatever> {
-    let mut selected = Vec::new();
+    version: Option<&str>,
+) -> Result<String, Whatever> {
+    let (_, pin) = package_list(endpoint, owner).await?;
+    ensure_whatever!(
+        version.is_none() || pin.selector().is_some(),
+        "Removing one release requires Pishoo 0.9.5 or later; no package was changed"
+    );
+    let mut ids = Vec::with_capacity(targets.len());
     for target in targets {
-        let Some(current) = catalog(endpoint, owner, Some(target), true, false).await? else {
+        let Some(current) = catalog(endpoint, owner, &pin, target, true, false).await? else {
             whatever!("Package {} is not installed", display::package_id(target));
         };
-        selected.push(current);
+        ids.push(current["id"].as_str().unwrap().to_owned());
     }
-    let mut batch = selected
-        .iter()
-        .map(|item| item["id"].as_str().unwrap().to_owned())
-        .collect::<Vec<_>>();
-    if let [only] = batch.as_slice() {
-        let items = catalog(endpoint, owner, None, false, false).await?.unwrap();
-        let cycle = removal_cycle(items.as_array().unwrap(), only)?;
-        if cycle.is_empty() {
-            let output =
-                tokio::time::timeout(RESOLUTION_TIMEOUT, remove(endpoint, owner, &selected[0]))
-                    .await
-                    .whatever_context("Removal timed out; query the catalog before retrying")??;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&display::package_output(output))
-                    .whatever_context("Cannot encode package result")?
+    // The host checks all retained releases under its identity lock. A cycle
+    // in the default catalog never authorizes removing additional packages.
+    if let [id] = ids.as_slice() {
+        let host = endpoint
+            .name()
+            .whatever_context("Selected endpoint has no identity")?;
+        let mut output = json!({"id":id,"identity":host,"removed":true,"data_retained":true});
+        if let Some(version) = version {
+            ensure_whatever!(
+                qualified(id),
+                "Version removal requires a full installed package ID"
             );
-            return Ok(());
+            remove_targets(endpoint, owner, &pin, json!([{"id":id,"version":version}])).await?;
+            output["version"] = version.into();
+        } else {
+            tokio::time::timeout(RESOLUTION_TIMEOUT, remove_whole(endpoint, owner, &pin, id))
+                .await
+                .whatever_context("Removal timed out; query the catalog before retrying")??;
         }
-        batch = cycle;
+        return serde_json::to_string_pretty(&display::package_output(output))
+            .whatever_context("Cannot encode package result");
     }
+    ensure_whatever!(version.is_none(), "--version requires exactly one package");
     ensure_whatever!(
-        (1..=100).contains(&batch.len()),
+        (1..=100).contains(&ids.len()),
         "Batch removal requires 1 to 100 packages"
     );
-    let distinct = batch.iter().collect::<std::collections::BTreeSet<_>>();
     ensure_whatever!(
-        distinct.len() == batch.len(),
+        ids.iter().collect::<BTreeSet<_>>().len() == ids.len(),
         "Duplicate package requested; no package was changed"
     );
-    let body = serde_json::to_vec(&json!({"packages": &batch}))
+    remove_targets(endpoint, owner, &pin, json!(&ids)).await?;
+    let names = ids
+        .iter()
+        .map(|id| display::package_id(id))
+        .collect::<Vec<_>>();
+    Ok(format!("Uninstalled {}", names.join(", ")))
+}
+
+async fn remove_targets(
+    endpoint: &dhttp::Endpoint,
+    owner: &OwnerHash,
+    pin: &HostVersion,
+    packages: Value,
+) -> Result<(), Whatever> {
+    let body = serde_json::to_vec(&json!({"packages": packages}))
         .whatever_context("Cannot encode package removal")?;
     host_exchange(
         endpoint,
         owner,
+        pin,
         http::Method::DELETE,
         "/std/sys/pkg",
         body,
         "application/json",
     )
     .await?;
-    let output = batch
-        .iter()
-        .map(|id| display::package_id(id))
-        .collect::<Vec<_>>();
-    println!("Uninstalled {}", output.join(", "));
     Ok(())
 }
 
@@ -940,7 +1052,8 @@ pub(super) async fn host_request(
         .await
         .whatever_context("Cannot load selected identity credentials")?;
     let owner = local_owner(&endpoint)?;
-    host_exchange(&endpoint, &owner, method, path, body, content_type).await
+    let (_, pin) = package_list(&endpoint, &owner).await?;
+    host_exchange(&endpoint, &owner, &pin, method, path, body, content_type).await
 }
 
 fn local_owner(endpoint: &dhttp::Endpoint) -> Result<OwnerHash, Whatever> {
@@ -955,6 +1068,7 @@ fn local_owner(endpoint: &dhttp::Endpoint) -> Result<OwnerHash, Whatever> {
 async fn host_exchange(
     endpoint: &dhttp::Endpoint,
     owner: &OwnerHash,
+    pin: &HostVersion,
     method: http::Method,
     path: &str,
     body: Vec<u8>,
@@ -969,6 +1083,9 @@ async fn host_exchange(
             .method(method)
             .uri(uri(host, path)?)
             .header(header::ACCEPT, "application/json");
+        if let Some(value) = pin.selector() {
+            request = request.header("accept-version", value);
+        }
         if !body.is_empty() {
             request = request.header(header::CONTENT_TYPE, content_type);
         }
@@ -984,6 +1101,11 @@ async fn host_exchange(
         )?;
         verify_remote(&response, host, owner)?;
         let status = response.status();
+        if status.is_success() {
+            pin.verify(response.headers()).whatever_context(
+                "Unexpected Pishoo version. Check the result before retrying a write",
+            )?;
+        }
         let has_content_type = response.headers().contains_key(header::CONTENT_TYPE);
         let bytes = read_body(response).await?;
         let expected = if deleting {
@@ -1029,12 +1151,27 @@ fn host_error(bytes: &[u8]) -> String {
 #[path = "../tests/unit/install.rs"]
 mod tests;
 
+fn reported_host_version(headers: &http::HeaderMap) -> Option<&str> {
+    let mut servers = headers.get_all(header::SERVER).iter();
+    let mut legacy = headers.get_all("pishoo-version").iter();
+    let version = match (servers.next(), legacy.next()) {
+        (Some(server), old) => {
+            let version = server.to_str().ok()?.strip_prefix("pishoo/")?;
+            if old.is_some_and(|value| value != version) {
+                return None;
+            }
+            version
+        }
+        (None, Some(old)) => old.to_str().ok()?,
+        (None, None) => return None,
+    };
+    (servers.next().is_none() && legacy.next().is_none()).then_some(version)
+}
+
 fn require_install_host(headers: &http::HeaderMap) -> Result<(), Whatever> {
     let minimum = semver::Version::parse("0.9.1").expect("valid minimum Pishoo version");
-    let reported = headers
-        .get("pishoo-version")
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("unknown (missing Pishoo-Version)");
+    let reported = reported_host_version(headers)
+        .unwrap_or("unknown (missing or invalid Pishoo server version)");
     let version = semver::Version::parse(reported).ok();
     ensure_whatever!(
         version.is_some_and(|version| version >= minimum),

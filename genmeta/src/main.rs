@@ -8,7 +8,7 @@ mod install;
 mod server;
 
 #[cfg(test)]
-#[path = "../tests/support/upload_credentials.rs"]
+#[path = "../tests/common/upload_credentials.rs"]
 mod test_credentials;
 
 #[derive(Parser, Debug)]
@@ -32,7 +32,7 @@ enum Options {
         #[command(subcommand)]
         options: genmeta_doctor::Options,
     },
-    #[command(visible_alias = "id")]
+    #[command(visible_alias = "id", about = "Manage DHttp identities")]
     Identity(genmeta_identity::Cli),
     #[command(flatten)]
     Package(PackageCommand),
@@ -45,7 +45,7 @@ enum Options {
 
 #[derive(clap::Subcommand, Debug, Clone)]
 enum PackageCommand {
-    /// Install or upgrade a published package and its exact dependencies
+    /// Install a published package and resolve missing dependencies
     #[command(
         disable_version_flag = true,
         after_help = "Bare package names keep the installed author, or select the unique matching package in the store for a first installation. If multiple authors publish the same name, specify AUTHOR/NAME. Pishoo checks the requested version and can repair failed packages or dependencies when installing the same version."
@@ -60,13 +60,13 @@ enum PackageCommand {
         /// Show readable package details with --list
         #[arg(short = 'v', long, requires = "list", conflicts_with_all = ["target", "info", "version"])]
         verbose: bool,
-        /// Query an installed package without installing or downloading
+        /// Inspect an installed package, its dependencies and declared domains
         #[arg(long,value_name="NAME",conflicts_with_all=["target","list","version"])]
         info: Option<String>,
         /// Local identity hosting the packages (defaults to the configured identity)
         #[arg(short, long)]
         id: Option<String>,
-        /// Exact release version (defaults to the latest published version)
+        /// Exact release version (default: latest release compatible with the host)
         #[arg(long, value_name = "MAJOR.MINOR.PATCH")]
         version: Option<String>,
     },
@@ -78,15 +78,19 @@ enum PackageCommand {
         /// Local identity hosting the packages (defaults to the configured identity)
         #[arg(short, long)]
         id: Option<String>,
-        /// Exact release version (defaults to the latest published version)
+        /// Exact target version (Pishoo 0.9.5+ defaults to the newest independent upgrade)
         #[arg(long, value_name = "MAJOR.MINOR.PATCH")]
         version: Option<String>,
     },
-    /// Uninstall one or more packages, retaining their data
+    /// Uninstall named packages or one exact release, retaining their data
+    #[command(disable_version_flag = true)]
     Uninstall {
         /// Package names or canonical author/name IDs
         #[arg(required = true, num_args = 1..=100)]
         targets: Vec<String>,
+        /// Remove only this release of a single package. Omit to remove all its versions.
+        #[arg(long, value_name = "MAJOR.MINOR.PATCH")]
+        version: Option<String>,
         /// Local identity hosting the packages (defaults to the configured identity)
         #[arg(short, long)]
         id: Option<String>,
@@ -179,7 +183,11 @@ async fn run(options: Options) -> Result<(), Error> {
                 id,
                 version,
             } => install::run("update", Some(target), id, version, false).await?,
-            PackageCommand::Uninstall { targets, id } => install::uninstall(targets, id).await?,
+            PackageCommand::Uninstall {
+                targets,
+                id,
+                version,
+            } => install::uninstall(targets, id, version).await?,
         },
         Options::Server(command) => server::run(command).await?,
         Options::Nslookup(options) => genmeta_nslookup::run(options).await?,

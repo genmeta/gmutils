@@ -43,6 +43,10 @@ fn domain_with_default_mdns_service(domain: &str) -> String {
     }
 }
 
+fn discovery_query() -> Packet {
+    Packet::query(DHTTP_MDNS_SERVICE_DOMAIN, 0)
+}
+
 fn init_tracing(verb: bool) {
     tracing_subscriber::fmt()
         .with_ansi(std::io::stderr().is_terminal())
@@ -59,7 +63,7 @@ fn init_tracing(verb: bool) {
 pub async fn run(options: Options) {
     init_tracing(options.verb);
 
-    let query = match Packet::query(DHTTP_MDNS_SERVICE_DOMAIN, 0).to_bytes() {
+    let query = match discovery_query().to_bytes() {
         Ok(query) => query,
         Err(error) => {
             eprintln!("Failed to encode mDNS discovery query: {error}");
@@ -110,10 +114,10 @@ pub async fn run(options: Options) {
                 tokio::select! {
                     _ = interval.tick() => { if let Err(error) = socket.send_to(&query, target).await { tracing::warn!(%error, "mDNS discovery query failed"); } }
                     received = socket.recv_from(&mut buffer) => {
-                        let (size, source) = match received { Ok(result) => result, Err(_) => break };
+                        let (size, _) = match received { Ok(result) => result, Err(_) => break };
                         if size > 9000 { continue; }
                         if let Ok((_, packet)) = be_packet(&buffer[..size])
-                            && !packet.answers.is_empty() && sender.send((source, packet)).await.is_err() { break; }
+                            && !packet.answers.is_empty() && sender.send(packet).await.is_err() { break; }
                     }
                 }
             }
@@ -132,7 +136,7 @@ pub async fn run(options: Options) {
 
     let mut domain_set = HashSet::new();
 
-    while let Some((_source, packet)) = receiver.recv().await {
+    while let Some(packet) = receiver.recv().await {
         let records: HashMap<_, HashSet<_>> = packet
             .answers
             .iter()

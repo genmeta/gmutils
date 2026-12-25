@@ -55,3 +55,42 @@ async fn configured_author_is_normalized_without_loading_credentials() {
         "E_CONFIG_INVALID"
     );
 }
+
+#[tokio::test]
+async fn default_identity_resolves_its_child_while_configured_author_is_used_exactly() {
+    let root = tempfile::tempdir().unwrap();
+    let home = genmeta_identity::home::DhttpHome::new(root.path().to_path_buf());
+    assert_eq!(
+        crate::identity::default_developer_name(&home)
+            .await
+            .unwrap_err()
+            .code,
+        "E_IDENTITY_REQUIRED"
+    );
+    assert_eq!(
+        crate::identity::select(Some("dev.one.ai")).await.unwrap(),
+        "dev.one.ai.dhttp.net"
+    );
+    std::fs::write(
+        home.settings_path(),
+        "[default]\nname='dev.wang.dhttp.net'\n",
+    )
+    .unwrap();
+    assert_eq!(
+        crate::identity::default_developer_name(&home)
+            .await
+            .unwrap(),
+        "dev.dev.wang.dhttp.net"
+    );
+    std::fs::write(
+        home.settings_path(),
+        "[default]\nname='dev.dev.wang.dhttp.net'\n",
+    )
+    .unwrap();
+    assert_eq!(
+        crate::identity::default_developer_name(&home)
+            .await
+            .unwrap(),
+        "dev.dev.wang.dhttp.net"
+    );
+}
