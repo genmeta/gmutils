@@ -99,7 +99,7 @@ pub async fn run_for_home(home: &DhttpHome, options: Options) -> Result<String, 
 }
 
 async fn init_local_network() -> dhttp::Result<()> {
-    genmeta_identity::network::init(&[genmeta_identity::network::DnsScheme::Mdns]).await
+    genmeta_identity::network::init(dhttp::Scope::Internal.into()).await
 }
 
 async fn resolve_identity(

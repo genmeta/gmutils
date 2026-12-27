@@ -1,59 +1,80 @@
 # Jade
 
-Dependencies contain only an exact `name` and `version`; local Jade declarations
-may also set `path`, which is omitted from the release. The store resolves each
+WAZ v2 dependencies and the optional host requirement use [Cargo version requirements](https://doc.rust-lang.org/cargo/reference/specifying-dependencies.html#version-requirement-syntax).
+A bare `1.2.3` has the same meaning as `^1.2.3`. Use `=1.2.3` for an exact pin.
+Commas require all comparisons to hold. Jade preserves the original requirement
+text in the signed manifest. Package versions remain concrete stable releases.
+Local Jade declarations may set `path`, which is omitted from the release. The store resolves each
 package name to its unique author. A name stays reserved after withdrawal.
 Cross-author name claims return `409 package_name_conflict`; every repeated
 version upload, including identical bytes, returns `409 package_version_conflict`.
 Historical signed dependencies with authors remain readable without rewriting packages.
 
-Create a Pishoo application, build it, run it locally, then sign and publish its
-`.waz` package. This guide uses the example name `alex.chen` (Alex Chen); replace it with your own name.
+## Deploy to a running Pishoo identity
 
-## Start locally
-
-Install Node.js/npm for the frontend, a Rust toolchain with `wasm32-wasip2` for
-the API, and run Pishoo locally.
+Start Pishoo with the target identity listening. The default template needs
+Node.js, npm and Rust. With your ordinary development credentials installed,
+create and deploy a project.
 
 ```sh
 jade create hello
 cd hello
 rustup target add wasm32-wasip2
-jade run
+jade deploy
 ```
 
-Run and build use `package.author` when configured. Otherwise they use the
-`dev` child of your DHTTP default name, retaining an existing development child.
-For example, a default of `alex.chen` selects `dev.alex.chen`. If neither author
-nor default is configured, set one before running or building; Jade does not
-invent a fallback identity.
+Open `/app/hello/` on the target identity. Edit the source and repeat
+`jade deploy` to update the installed application. Jade creates an unsigned
+WAZ under `build/`. You can deploy without a developer subscription.
 
-If the selected identity lacks ordinary hosting credentials, follow Jade's
-`genmeta identity apply NAME` hint, then retry. Jade checks these credentials
-before building or configuring the listener. A profile directory or unfinished
-developer request alone is insufficient. Local run needs no developer certificate
-or subscription.
+To deploy to another identity, its owner first adds the developer as a contact
+and grants deployment permission. For example, on the machine hosting
+`dev.alex.chen`, grant Bob access with
 
-Open the App URL printed by Jade. Edit `web/index.html`, `web/src/main.js`,
-`web/src/style.css` and `wasm/src/lib.rs`; Jade rebuilds on changes.
-Jade builds the local dependency graph, including cycles, then calls
-`pishoo dev-install --manifest` once per build. Pishoo verifies the batch and
-hot-reloads the registered changes. The selected identity stores each backend
-as `lib/<full-name>.wasm.<project-version>` and frontend as
-`app/<full-name>.<project-version>/`. Ctrl+C stops the watcher. Installed
-packages and data remain available. Use `--fresh` to archive the previous
-development data before installing the first build.
+```sh
+genmeta access --id dev.alex.chen /std/sys/deploy allow bob.lee.dhttp.net --method POST
+# Optional permission to remove development releases
+genmeta access --id dev.alex.chen /std/sys/deploy allow bob.lee.dhttp.net --method DELETE
+```
 
-The default template includes an English welcome page with a Chinese language
-switch and a GET `/whoami` API. The API reads the verified **visitor's** name;
-it can differ from the identity hosting the application. Displayed names omit
-`.dhttp.net`; the API returns the full name. Vite alone does not serve this API.
+Bob can then run the following command on his machine with just his ordinary
+DHTTP credentials.
 
-## One identity for run and build
+```sh
+jade deploy dev.alex.chen --id bob.lee
+```
 
-Jade commands have no `--id` option. Run and build use the same rule:
+Jade builds local `path` dependencies recursively and sends them with the
+project. Pishoo reuses compatible installed packages and fetches missing
+published dependencies from the store. The project itself stays private.
+The installation persists after Jade exits and Pishoo restarts. Only grant
+this permission to people you trust to run code against the target's data.
+See [deployment options](REFERENCE.md#deploy-a-development-build) for identity
+defaults and how to send a previously built WAZ.
 
-| Configuration | Author and local host |
+A development build can coexist with store releases by the same author.
+Choose a different numeric version from all installed store releases.
+Only one development build per package is retained. It becomes active even
+when its version is lower. Repeated deployments replace only the development
+build. All Libs sharing a volume must meet each other's database compatibility
+requirements. Removal restores the saved store default and keeps shared data.
+
+## Remove a development release
+
+Run `jade undeploy` in the same project directory. For the example above, Bob
+uses `jade undeploy dev.alex.chen --id bob.lee`. Workspace groups both methods
+under **Application deployment**. POST allows installation and replacement.
+DELETE allows removal. Owners can grant either method separately.
+The host checks the exact author, name and version, keeps data and
+dependencies, and refuses to remove a signed release or break a dependency.
+Pass `--path` with the original unsigned WAZ if the manifest has changed.
+
+## Project author and caller
+
+Build selects the author using the following rules. Both `deploy` and
+`undeploy` accept `--id` to select the caller independently.
+
+| Configuration | Author and default local target |
 | --- | --- |
 | `package.author` is set | That exact name |
 | No author; DHTTP default is a main name | Its `dev` child |
@@ -62,16 +83,15 @@ Jade commands have no `--id` option. Run and build use the same rule:
 
 For example, default `dev.wang` selects `dev.dev.wang`. A configured author is
 never rewritten by adding or removing `dev.`. Short and full names are equivalent.
-To fix the author and host, add this to the existing `[package]` table:
+To fix the author, add this to the existing `[package]` table:
 
 ```toml
 author = "dev.alex.chen"
 ```
 
 `jade create` accepts no identity, writes no author and reads no credentials.
-Without an author, run and build use your configured default development identity.
+Without an author, builds use your configured default development identity.
 Build writes the chosen author into the WAZ without writing it back to `jade.toml`.
-Run watches a separate local snapshot and does not create or modify a release WAZ.
 A visitor can use a different client identity to test the application.
 
 Publish uses the existing WAZ's author, even if your default has since changed.
@@ -93,15 +113,13 @@ selects ordinary TLS credentials. `renew` keeps the installed sequence and purpo
 Build and review the package before publishing:
 
 ```sh
-jade run
-# After local testing, stop the watcher with Ctrl+C.
 jade build
 # Review build/hello-0.1.0.waz.
 jade publish
 ```
 
 Build creates an unsigned package and requires no developer certificate or
-subscription. Run also builds from source and watches for changes. Publish reads
+subscription. Publish reads
 the existing build, prepares developer credentials when needed, signs that fixed
 content, saves the signed WAZ and uploads it without rebuilding sources.
 An already signed package is verified and uploaded unchanged. After source
@@ -147,7 +165,7 @@ jade create service --template api
 jade create hello --template fullstack  # Default
 ```
 
-`jade.toml` contains package metadata and optional exact runtime dependencies.
+`jade.toml` contains package metadata and optional runtime dependency requirements.
 Jade discovers frontend and Rust source directories automatically. Build output
 and Cargo's cache go under `build/`. English man-style manuals in `docs/` are included
 recursively, respecting project ignore rules. Configure external README and CHANGELOG

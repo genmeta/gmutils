@@ -55,3 +55,33 @@ fn verbose_packages_use_readable_fields_dependencies_and_api_lines() {
     assert_eq!(package_list(&[], false), "No packages installed.");
     assert_eq!(package_list(&[], true), "No packages installed.");
 }
+
+#[test]
+fn package_details_show_only_the_network_declaration() {
+    let mut package = json!({"id":"alice.dhttp.net/agent","version":"1.0.0","has_lib":true});
+    assert!(!package_details(&package).contains("Network"));
+    for (network, expected) in [
+        (json!({"version":0}), "Network v0: legacy DHttp"),
+        (json!({"version":1,"domains":[]}), "Network v1 domains: []"),
+        (
+            json!({"version":1,"domains":["api.example","cdn.example"],"unexpected":"hidden"}),
+            r#"Network v1 domains: ["api.example","cdn.example"]"#,
+        ),
+        (json!({"version":1}), "Network declaration unavailable"),
+        (
+            json!({"version":1,"domains":[null]}),
+            "Network declaration unavailable",
+        ),
+        (
+            json!({"version":2,"domains":["hidden"]}),
+            "Network declaration unavailable",
+        ),
+    ] {
+        package["network"] = network;
+        let details = package_details(&package);
+        assert!(details.contains(expected), "{details}");
+        assert!(!details.contains("hidden"));
+        assert_eq!(package_list(std::slice::from_ref(&package), true), details);
+        assert!(!package_list(std::slice::from_ref(&package), false).contains("Network"));
+    }
+}

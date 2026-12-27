@@ -14,9 +14,24 @@ pub(super) async fn run(
     requested_output: Option<PathBuf>,
     overwrite: bool,
 ) -> crate::error::Result<Value> {
+    build(path, requested_output, overwrite, None)
+        .await
+        .map(|(result, _)| result)
+}
+
+/// Keep the exact validated snapshot for deploy even if another process replaces the output.
+pub(super) async fn build(
+    path: PathBuf,
+    requested_output: Option<PathBuf>,
+    overwrite: bool,
+    inherited_author: Option<&str>,
+) -> crate::error::Result<(Value, Vec<u8>)> {
     use crate::error::Error;
     let (project, config) = crate::project::read(&path)?;
-    let author = crate::identity::select(config.package.author.as_deref()).await?;
+    crate::archive::require_writer(config.network.is_some())
+        .map_err(|e| Error::new("E_CONFIG_INVALID", e))?;
+    let author =
+        crate::identity::select(config.package.author.as_deref().or(inherited_author)).await?;
     let id = format!("{author}/{}", config.package.name);
     let name = &config.package.name;
     let version = &config.package.version;
@@ -34,7 +49,7 @@ pub(super) async fn run(
         .ok_or_else(|| Error::new("E_OUTPUT_CONFLICT", "Missing output directory"))?;
     let bytes =
         crate::archive::waz_write(&files).map_err(|e| Error::new("E_ARTIFACT_INVALID", e))?;
-    crate::package::inspect_contents(&bytes).await?;
+    let metadata = crate::package::inspect_contents(&bytes)?;
     std::fs::create_dir_all(parent)?;
     let parent = std::fs::canonicalize(parent)?;
     let output = parent.join(output.file_name().unwrap());
@@ -78,12 +93,10 @@ pub(super) async fn run(
                 let existing = crate::package::read_snapshot(&output)
                     .await
                     .map_err(|e| Error::new("E_OUTPUT_CONFLICT", e))?;
-                let previous = crate::package::inspect_contents(&existing)
-                    .await
-                    .map_err(|e| {
-                        Error::new("E_OUTPUT_CONFLICT", e)
-                            .hint("Choose a different output file with -o")
-                    })?;
+                let previous = crate::package::inspect_contents(&existing).map_err(|e| {
+                    Error::new("E_OUTPUT_CONFLICT", e)
+                        .hint("Choose a different output file with -o")
+                })?;
                 if previous["id"] != id || previous["version"] != *version {
                     return Err(Error::new(
                         "E_OUTPUT_CONFLICT",
@@ -123,15 +136,17 @@ pub(super) async fn run(
     }
     #[cfg(unix)]
     std::fs::File::open(&parent)?.sync_all()?;
-    Ok(
-        json!({"id":id,"version":version,"file":output,"size":bytes.len(),
+    let mut report = json!({"id":id,"version":version,"file":output,"size":bytes.len(),
         "package_sha256":crate::package::digest(&bytes),
-        "payload_sha256":crate::package::payload_digest(&bytes).map_err(|e|Error::new("E_INTERNAL",e))?}),
-    )
+        "payload_sha256":crate::package::payload_digest(&bytes).map_err(|e|Error::new("E_INTERNAL",e))?});
+    if let Some(addressing) = metadata.get("addressing") {
+        report["addressing"] = addressing.clone();
+    }
+    Ok((report, bytes))
 }
 
 /// Shared source build and immutable file collection; no credential access or signing.
-pub(crate) async fn build_files(
+async fn build_files(
     project: &Path,
     config: &crate::project::Manifest,
     author: &str,
@@ -152,6 +167,10 @@ pub(crate) async fn build_files(
 
     validate_metadata(&manifest, config.backend.is_some())
         .map_err(|e| Error::new("E_CONFIG_INVALID", e))?;
+    if let Some(network) = &config.network {
+        manifest["network"] = json!(network);
+        manifest["network"]["version"] = 1.into();
+    }
     let name = &config.package.name;
     let version = &config.package.version;
     // Keep legacy build artifacts out of root-level static projects after upgrading.
@@ -164,11 +183,13 @@ pub(crate) async fn build_files(
         Some(frontend) => Some(crate::project::frontend(project, frontend).await?),
         None => None,
     };
-    let backend = match &config.backend {
+    let mut backend = match &config.backend {
         Some(backend) => crate::project::backend(project, backend, &config.package).await?,
         None => Vec::new(),
     };
     if !backend.is_empty() {
+        embed_compat(&mut backend, config.package.compat.as_deref(), version)
+            .map_err(|e| Error::new("E_ARTIFACT_INVALID", e))?;
         crate::project::validate_component(&backend, version, author)?;
     }
     let parent = output
@@ -262,11 +283,49 @@ pub(crate) async fn build_files(
             .map_err(|e| Error::new("E_ARTIFACT_INVALID", e))?
             .into_bytes(),
     );
-    let document =
-        crate::archive::waz_manifest(&files).map_err(|e| Error::new("E_ARTIFACT_INVALID", e))?;
-    crate::archive::waz_layout(&files, &document)
+    crate::archive::read_manifest(&files, Some(crate::archive::FIRST_NETWORK_HOST))
         .map_err(|e| Error::new("E_ARTIFACT_INVALID", e))?;
     Ok(files)
+}
+
+// Older libraries may already declare compatibility in a nested core module.
+fn embed_compat(backend: &mut Vec<u8>, declared: Option<&str>, version: &str) -> Result<()> {
+    const NAME: &str = "pishoo:db-lib-versions";
+    let mut found = false;
+    for payload in wasmparser::Parser::new(0).parse_all(backend) {
+        if let wasmparser::Payload::CustomSection(section) = payload?
+            && section.name() == NAME
+        {
+            let raw = std::str::from_utf8(section.data())?;
+            if found
+                || raw.len() > 256
+                || !jade_waz::version::satisfies(version, raw)
+                || declared.is_some_and(|expected| expected != raw)
+            {
+                return Err("duplicate, invalid or conflicting package.compat".into());
+            }
+            found = true;
+        }
+    }
+    if let Some(raw) = declared
+        && !found
+    {
+        if raw.len() > 256 || !jade_waz::version::satisfies(version, raw) {
+            return Err("package.compat excludes this Lib version".into());
+        }
+        append_section(backend, NAME.as_bytes(), raw.as_bytes());
+    }
+    Ok(())
+}
+
+fn append_section(component: &mut Vec<u8>, name: &[u8], content: &[u8]) {
+    let mut payload = Vec::new();
+    wasm_write_length(name.len(), &mut payload);
+    payload.extend_from_slice(name);
+    payload.extend_from_slice(content);
+    component.push(0);
+    wasm_write_length(payload.len(), component);
+    component.extend_from_slice(&payload);
 }
 
 pub(crate) fn embedded_openapi(mut backend: Vec<u8>, source: Option<&[u8]>) -> Result<Vec<u8>> {
@@ -331,15 +390,8 @@ pub(crate) fn embedded_openapi(mut backend: Vec<u8>, source: Option<&[u8]>) -> R
     {
         return Err("OpenAPI must be a bounded 3.1.x document with paths".into());
     }
-    if embedded.is_none() {
-        let name = b"pishoo:openapi";
-        let mut payload = Vec::new();
-        wasm_write_length(name.len(), &mut payload);
-        payload.extend_from_slice(name);
-        payload.extend_from_slice(document);
-        backend.push(0);
-        wasm_write_length(payload.len(), &mut backend);
-        backend.extend_from_slice(&payload);
+    if let (None, Some(raw)) = (embedded, source) {
+        append_section(&mut backend, b"pishoo:openapi", raw);
     }
     if backend.len() > 64 * 1024 * 1024 {
         return Err("backend with embedded OpenAPI exceeds 64 MiB".into());
@@ -460,52 +512,22 @@ fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
         .ok_or_else(|| format!("missing or empty {key}").into())
 }
 
-fn valid_version(value: &str) -> bool {
-    let parts = value.split('.').collect::<Vec<_>>();
-    parts.len() == 3
-        && parts.iter().all(|p| {
-            !p.is_empty()
-                && p.bytes().all(|b| b.is_ascii_digit())
-                && p.parse::<u64>().is_ok()
-                && (p.len() == 1 || !p.starts_with('0'))
-        })
-}
-
 pub(super) fn valid_id(id: &str) -> bool {
     id.split_once('/').is_some_and(|(publisher, name)| {
         genmeta_identity::home::normalize_name(publisher).as_deref() == Some(publisher)
-            && name.len() <= 63
-            && name.split('/').all(|segment| {
-                segment
-                    .as_bytes()
-                    .first()
-                    .is_some_and(u8::is_ascii_lowercase)
-                    && segment
-                        .bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-            })
+            && jade_waz::valid_package_name(name)
     })
 }
 
 pub(crate) fn validate_metadata(manifest: &Value, has_backend: bool) -> Result<()> {
+    jade_waz::archive::validate_manifest(manifest)
+        .map_err(|error| -> Box<dyn std::error::Error> { error })?;
+    validate_package_fields(manifest, has_backend)
+}
+
+/// Jade's additional checks after the shared reader validates the manifest.
+pub(crate) fn validate_package_fields(manifest: &Value, has_backend: bool) -> Result<()> {
     let package = &manifest["package"];
-    if package.as_object().is_none_or(|fields| {
-        fields.keys().any(|key| {
-            !matches!(
-                key.as_str(),
-                "author"
-                    | "name"
-                    | "version"
-                    | "title"
-                    | "description"
-                    | "license"
-                    | "release-notes"
-                    | "repository"
-            )
-        })
-    }) {
-        return Err("unknown WAZ package field or missing package table".into());
-    }
     let author = text(package, "author")?;
     let name = text(package, "name")?;
     if author.contains('/') || !valid_id(&format!("{author}/{name}")) {
@@ -516,58 +538,18 @@ pub(crate) fn validate_metadata(manifest: &Value, has_backend: bool) -> Result<(
     {
         return Err("package name conflicts with a host namespace".into());
     }
-    if !valid_version(text(package, "version")?) {
-        return Err("version must be MAJOR.MINOR.PATCH".into());
-    }
-    text(package, "description")?;
-    text(package, "license")?;
     if let Some(repository) = package.get("repository") {
-        let raw = repository
-            .as_str()
-            .filter(|s| !s.trim().is_empty())
-            .ok_or("repository must be a nonempty HTTPS URL")?;
-        let url = url::Url::parse(raw).map_err(|e| format!("invalid repository URL: {e}"))?;
-        if url.scheme() != "https"
-            || url.host_str().is_none()
-            || !raw
-                .get(..8)
-                .is_some_and(|s| s.eq_ignore_ascii_case("https://"))
-            || raw[8..]
-                .split(['/', '?', '#'])
-                .next()
-                .is_none_or(str::is_empty)
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || raw[8..]
-                .split(['/', '?', '#'])
-                .next()
-                .is_some_and(|s| s.contains('@'))
-            || raw.chars().any(char::is_whitespace)
-        {
-            return Err(
-                "repository must be an HTTPS URL with a host and without credentials".into(),
-            );
-        }
+        jade_waz::archive::validate_repository(repository)
+            .map_err(|error| -> Box<dyn std::error::Error> { error })?;
     }
-    text(package, "title")?;
-    text(package, "release-notes")?;
-    let deps = manifest["dependencies"]
+    for dep in manifest["dependencies"]
         .as_array()
-        .filter(|v| v.len() <= 100)
-        .ok_or("dependencies requires an explicit array with at most 100 packages")?;
-    let mut ids = HashSet::new();
-    for dep in deps {
+        .ok_or("missing dependencies")?
+    {
         let dep_name = text(dep, "name")?;
         let publisher = dep.get("author").map(|_| text(dep, "author")).transpose()?;
-        if dep
-            .as_object()
-            .is_none_or(|o| o.len() != 2 + usize::from(publisher.is_some()))
-            || !valid_id(&format!("{}/{dep_name}", publisher.unwrap_or(author)))
-            || !valid_version(text(dep, "version")?)
-            || !ids.insert(dep_name)
-            || dep_name == name
-        {
-            return Err("invalid, duplicate or self package dependency".into());
+        if !valid_id(&format!("{}/{dep_name}", publisher.unwrap_or(author))) {
+            return Err("invalid package dependency identity".into());
         }
     }
     Ok(())

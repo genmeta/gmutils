@@ -7,8 +7,8 @@ use wasip2::http::types::{
 
 fn whoami() -> serde_json::Value {
     // Pishoo supplies the verified caller from the connection, never from headers.
-    let name =
-        pishoo_sdk::request_identity::caller_name().unwrap_or_else(|| "anonymous".to_owned());
+    let identity = pishoo_sdk::identity::current();
+    let name = identity.direct_caller().map_or("anonymous", |caller| caller.name.as_str());
     json!({"name": name})
 }
 

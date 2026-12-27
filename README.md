@@ -2,7 +2,7 @@
   <img src="https://media.dhttp.net/img/gmutils/gmutils.svg" width="900" alt="GMUTILS command-line tool family: identity, access, curl, nslookup, doctor, proxy, and discover">
 </p>
 <p align="center">
-  <a href="https://github.com/genmeta/gmutils/releases"><img src="https://img.shields.io/badge/version-0.9.2--preview.3-1f6feb?style=flat-square" alt="Version 0.9.2-preview.3"></a>
+  <a href="https://github.com/genmeta/gmutils/releases"><img src="https://img.shields.io/badge/version-0.9.5--dev-1f6feb?style=flat-square" alt="Version 0.9.5 in development"></a>
   <a href="https://doc.rust-lang.org/edition-guide/rust-2024/"><img src="https://img.shields.io/badge/Rust-2024-dea584?style=flat-square&amp;logo=rust&amp;logoColor=black" alt="Rust 2024 edition"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-00a51a?style=flat-square&amp;logo=apache&amp;logoColor=white" alt="Apache-2.0 license"></a>
   <a href="#install"><img src="https://img.shields.io/badge/Cargo-supported-dea584?style=flat-square&amp;logo=rust&amp;logoColor=black" alt="Cargo package supported"></a>
@@ -31,7 +31,7 @@ Available commands:
 | `genmeta nslookup` | Resolve DDns names and discover reachable DHttp addresses. |
 | `genmeta discover` | Discover nearby DHttp endpoints over mDNS. |
 | `genmeta doctor` | Diagnose NAT and network connectivity. |
-| `jade create/run/build/publish` | Create projects, watch local development, build unsigned WAZ snapshots, then sign and publish. |
+| `jade create/build/deploy/undeploy/publish` | Create projects, build WAZs, deploy or remove development releases, and publish signed packages. |
 | `genmeta install/update/uninstall` | Manage installed packages; query with `install --list` or `install --info`. |
 
 See [Pishoo command validation](docs/pishoo-validation.md) for the running-host acceptance matrix and release follow-up checks.
@@ -123,7 +123,7 @@ genmeta install dev.dhttp.net/workspace --version 0.2.0 --id alice.smith
 genmeta install std.dhttp.net/message
 ```
 
-Installation defaults to the latest published package version and the configured
+Installation defaults to the latest host-compatible published version and the configured
 default identity. It installs missing packages and changes versions using the
 registered author. Pishoo checks same-version requests and can repair failed
 packages or dependencies. Use `--version` to select an exact published version,
@@ -139,10 +139,13 @@ bare names against the installed catalog and preserve the registered publisher.
 The selected identity's Pishoo service must already be running and enabled.
 Local credentials use the current account’s identity home. Installation accepts only published store releases; local package files, URLs and anonymous installation are not supported.
 
-The CLI authenticates `store.dhttp.net` and pins an exact version. It sends
-`{author, name, version}` to Pishoo with `POST /std/sys/pkg/install` to install
-a package or replace its installed version.
-Pishoo verifies and installs the package and its exact dependencies.
+On Pishoo 0.9.5 and later, the CLI includes the authenticated host version in
+catalog and latest-release requests. Pishoo resolves missing dependencies during
+installation. For `genmeta update`, the host selects an independent upgrade
+against installed versions. The CLI submits the observed default with the target
+version. An explicit update version must be newer. A stale or rejected update
+stops without retrying the ordinary installation API.
+Earlier hosts keep their original installation protocol.
 Successful output is JSON on stdout; progress and diagnostics go to stderr.
 Package output abbreviates identities as `alice.smith~` and package IDs as
 `alice.smith~/workspace`; the legacy `std.dhttp.net` publisher appears as `std/workspace`.
@@ -150,7 +153,9 @@ Packages containing static pages include `entry_url` in the result, mounted at
 `https://IDENTITY/app/NAME/`.
 Resolution has a 120-second deadline; installation waits up to 15 minutes.
 An interruption or timeout reports an unknown outcome and never retries the
-write automatically. Dependencies installed before a parent failure remain.
+write automatically. On Pishoo 0.9.5 and later, a
+failed installation leaves previously committed dependencies in place. New
+dependencies and their parent are registered in one transaction.
 Installation does not grant access permissions.
 
 The store must support the current WAZ ZIP package and manifest metadata protocol. Older App
@@ -184,7 +189,7 @@ request/response output is independent of debug logging.
 `jade build PATH` reads `jade.toml`, runs native frontend or Rust API builds when
 needed, and writes an unsigned package locally. Static resources and prebuilt
 Components use the same command. A running Pishoo service is not required.
-The default output is `build/NAME-VERSION.waz`. Run and build use `package.author`,
+The default output is `build/NAME-VERSION.waz`. Build and deploy use `package.author`,
 otherwise the default identity's development child; if neither is configured,
 Jade asks you to configure an identity. Short and full author names are equivalent,
 and configured names never gain or lose `dev.`. Build records the author in the
@@ -250,9 +255,8 @@ request has a 30-second timeout, configurable with `--timeout`.
 
 ## Release dependencies and development builds
 
-The 0.9.1 release uses compatible crates.io versions for DHTTP, DNS, QUIC and
-daccess. The published TLS backend is `qrustls` 0.23.45. `Cargo.lock` records the
-resolved dependency versions. Publication order and lockfile preparation are
+The 0.9.5 suite includes genmeta 0.9.5 and Jade 0.1.5. DEB and Homebrew
+ship both tools. RPM ships genmeta. `Cargo.lock` records the resolved versions. Publication order and lockfile preparation are
 listed in [RELEASING.md](RELEASING.md). Run Cargo outside directories containing
 ancestor path patches when preparing the release lockfile.
 
@@ -274,11 +278,10 @@ requests, including requests on existing HTTP keep-alive connections.
 ## Package management
 
 Project creation, builds and publication use the independent [Jade project](jade/README.md)
-and its `jade` executable. `jade run` builds and watches local projects using
-ordinary identity credentials; no developer subscription is needed. Run and build
-use `package.author`, or the default name's development child when no author is
-configured. Configure one of these sources before running or building; Jade has
-no `--id` option or hardcoded fallback identity. `jade publish` guides developer
+and its `jade` executable. Use `jade deploy` to install a persistent development
+build or `jade undeploy` to remove that release and retain data and dependencies.
+Both accept `TARGET --id CALLER` for a remote identity that granted deployment
+access. Only the caller needs local credentials. `jade publish` guides developer
 certificate application when needed; `genmeta identity renew NAME` renews an installed developer identity. The gmutils Debian and Homebrew packages install both `genmeta`
 and `jade`. For a source installation, use `cargo install --path jade --locked`
 from this checkout. Installation, updates, queries and removal use `genmeta`.
@@ -308,10 +311,20 @@ genmeta update workspace --id alice.smith
 genmeta install --list --id alice.smith
 genmeta install --list --verbose --id alice.smith
 genmeta install --info message --id alice.smith
+genmeta uninstall std/demo/message --version 0.3.17 --id alice.smith
 genmeta uninstall alice.smith.dhttp.net/message --id alice.smith
 ```
 
-Package identity is `author/name`; all management operations act on the entire package. A `.waz` is a standard WAZ v2 ZIP and may contain a backend, static pages, or both, with one version and signature. Markdown manuals travel with the release and README and CHANGELOG links are declared in `[docs]`. See the [WAZ format](jade/FORMAT.md). `install --list`, `install --info` and `uninstall` query the selected identity's Pishoo service. Full package IDs must match the installed publisher. Pass multiple package names to uninstall them atomically. Selecting one member of a dependency cycle uninstalls the whole cycle if no other installed package depends on it. Uninstall retains business data.
+Package identity is `author/name`. Each release keeps its App and Lib together. A `.waz` is a standard WAZ v2 ZIP and may contain a backend, static pages, or both, with one version and signature. Markdown manuals travel with the release and README and CHANGELOG links are declared in `[docs]`. See the [WAZ format](jade/FORMAT.md). `install --list`, `install --info` and `uninstall` query the selected identity's Pishoo service. Full package IDs must match the installed publisher.
+
+`genmeta install --info NAME` and `genmeta install --list --verbose` show the network
+declaration reported by Pishoo. Version 0 retains legacy DHttp addressing.
+In version 1 a bare domain allows public HTTPS on port 443. An explicit
+HTTP or HTTPS origin binds the scheme, host and TCP port and can name a
+private or loopback IP. See the [network declaration](jade/FORMAT.md#network-declaration).
+An empty list allows no ordinary destinations. Changing the list requires a new build.
+
+`genmeta uninstall NAME --version MAJOR.MINOR.PATCH` removes only the specified release on Pishoo 0.9.5 or later. The CLI stops before deletion on older hosts. Without `--version`, uninstall removes all installed versions of each named package. If a remaining dependency would break, Pishoo rejects the removal. For a cycle, name all packages you intend to remove together. Uninstall retains business data and access rules.
 
 `install --list` prints a compact table with name, author and version. Add
 `--verbose` (`-v`) for readable package details, dependencies and APIs;
@@ -320,18 +333,17 @@ continues to control debug logging independently.
 
 `install` installs missing packages and changes versions using the registered
 author. Pishoo checks same-version installs and repairs failed packages or
-dependencies when needed. `update` requires an installed package, stays with its
-current publisher, and selects the latest published version unless `--version`
-is given.
-The CLI checks these conditions before using the existing store installation API;
-the preflight is not an atomic compare-and-swap with concurrent administrators.
-Exact dependency/publisher checks and per-package transactions remain on the host.
+dependencies when needed. `update` requires an installed package and retains
+its publisher. On Pishoo 0.9.5 and later, the host recommends the newest version
+that works with the installed dependencies. It checks the observed default again
+when committing. With no candidate the CLI returns `updated: false`. Earlier hosts
+use their existing store installation protocol.
 
 `jade create PATH` generates a fullstack project by default. `--template` selects
 static, web, api or fullstack source files, and `--name` separates the package name
 from its folder.
 The API and fullstack starters implement GET `/whoami`, returning the verified
-visitor’s name. Generated READMEs describe local run, build and publication.
+visitor’s name. Generated READMEs describe deployment, removal, builds and publication.
 
 `jade build [PATH]` accepts a directory or Jade configuration file. Frontend and
 backend sources are discovered automatically; `jade.toml` needs no path sections.

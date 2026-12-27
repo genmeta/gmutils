@@ -113,15 +113,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
-name = "arbitrary"
-version = "1.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
-dependencies = [
- "derive_arbitrary",
-]
-
-[[package]]
 name = "arrayvec"
 version = "0.7.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -591,6 +582,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6ef517f0926dd24a1582492c791b6a4818a4d94e789a334894aa15b0d12f55c"
 
 [[package]]
+name = "constant_time_eq"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "144e7f1de087984240b7816d47f698b414979faa6f40839c5b86d6bd47db57b7"
+dependencies = [
+ "rustversion",
+]
+
+[[package]]
 name = "convert_case"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1008,17 +1008,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7cd812cc2bc1d69d4764bd80df88b4317eaef9e773c75226407d9bc0876b211c"
 dependencies = [
  "serde_core",
-]
-
-[[package]]
-name = "derive_arbitrary"
-version = "1.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1b034bd7d5f032402a2479444dcc6f74e36a03f31854d41680fb240ef682a1ac"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.8",
 ]
 
 [[package]]
@@ -1627,13 +1616,13 @@ dependencies = [
 
 [[package]]
 name = "genmeta"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "bytes",
  "clap",
+ "der 0.7.10",
  "dhttp",
  "dhttp-identity",
- "dyns",
  "futures",
  "genmeta-access",
  "genmeta-curl",
@@ -1645,6 +1634,7 @@ dependencies = [
  "http",
  "http-body",
  "http-body-util",
+ "jade-waz",
  "qbase",
  "qdns",
  "qprotocol",
@@ -1661,18 +1651,18 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "urlencoding",
+ "x509-ocsp 0.2.1",
 ]
 
 [[package]]
 name = "genmeta-access"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "axum",
  "bytes",
  "clap",
  "dhttp",
  "dhttp-identity",
- "dyns",
  "genmeta-identity",
  "http",
  "http-body-util",
@@ -1682,21 +1672,19 @@ dependencies = [
  "tempfile",
  "tokio",
  "tower",
- "tracing",
  "tracing-subscriber",
  "urlencoding",
 ]
 
 [[package]]
 name = "genmeta-curl"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "async-compression",
  "bytes",
  "clap",
  "dhttp",
  "dhttp-identity",
- "dyns",
  "futures",
  "genmeta-identity",
  "http",
@@ -1717,14 +1705,12 @@ dependencies = [
 
 [[package]]
 name = "genmeta-discover"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "clap",
  "dhttp",
  "dyns",
- "futures",
  "qprotocol",
- "snafu",
  "socket2",
  "tokio",
  "tracing",
@@ -1733,7 +1719,7 @@ dependencies = [
 
 [[package]]
 name = "genmeta-doctor"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "clap",
  "genmeta-nat",
@@ -1744,13 +1730,12 @@ dependencies = [
 
 [[package]]
 name = "genmeta-identity"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "base64 0.23.1",
  "bytes",
  "chrono",
  "clap",
- "crossterm",
  "der 0.7.10",
  "dhttp",
  "dhttp-identity",
@@ -1760,6 +1745,7 @@ dependencies = [
  "http-body-util",
  "indicatif",
  "inquire",
+ "jade-waz",
  "libc",
  "nix 0.31.3",
  "p384 0.13.1",
@@ -1779,7 +1765,7 @@ dependencies = [
  "tempfile",
  "time",
  "tokio",
- "toml",
+ "toml 1.1.8+spec-1.1.0",
  "tracing",
  "tracing-indicatif",
  "tracing-subscriber",
@@ -1791,13 +1777,11 @@ dependencies = [
 
 [[package]]
 name = "genmeta-nat"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "clap",
  "dhttp",
  "dhttp-identity",
- "dyns",
- "futures",
  "genmeta-identity",
  "qprotocol",
  "snafu",
@@ -1808,12 +1792,11 @@ dependencies = [
 
 [[package]]
 name = "genmeta-nslookup"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "clap",
  "dhttp",
  "dhttp-identity",
- "dyns",
  "futures",
  "genmeta-identity",
  "qdns",
@@ -1825,7 +1808,7 @@ dependencies = [
 
 [[package]]
 name = "genmeta-proxy"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "bytes",
  "clap",
@@ -1833,7 +1816,6 @@ dependencies = [
  "der 0.7.10",
  "dhttp",
  "dhttp-identity",
- "dyns",
  "genmeta-identity",
  "http",
  "http-body-util",
@@ -2405,15 +2387,13 @@ checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
 name = "jade"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "base64 0.23.1",
  "bytes",
  "clap",
  "dhttp",
  "dhttp-identity",
- "dirs",
- "dyns",
  "futures",
  "genmeta-identity",
  "http",
@@ -2421,7 +2401,7 @@ dependencies = [
  "http-body-util",
  "ignore",
  "indicatif",
- "inquire",
+ "jade-waz",
  "libc",
  "qbase",
  "qprotocol",
@@ -2436,15 +2416,30 @@ dependencies = [
  "snafu",
  "tempfile",
  "tokio",
- "toml",
+ "toml 1.1.8+spec-1.1.0",
  "tower",
  "tracing",
  "tracing-indicatif",
  "tracing-subscriber",
- "url",
- "urlencoding",
  "wasmparser",
  "wit-parser",
+ "x509-parser",
+ "zip",
+]
+
+[[package]]
+name = "jade-waz"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "dhttp-identity",
+ "rustls-pki-types",
+ "rustls-webpki",
+ "semver",
+ "serde_json",
+ "sha2 0.10.9",
+ "toml 0.9.12+spec-1.1.0",
+ "url",
  "x509-parser",
  "zip",
 ]
@@ -4566,6 +4561,21 @@ dependencies = [
 
 [[package]]
 name = "toml"
+version = "0.9.12+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cf92845e79fc2e2def6a5d828f0801e29a2f8acc037becc5ab08595c7d5e9863"
+dependencies = [
+ "indexmap 2.14.2",
+ "serde_core",
+ "serde_spanned",
+ "toml_datetime 0.7.5+spec-1.1.0",
+ "toml_parser",
+ "toml_writer",
+ "winnow 0.7.15",
+]
+
+[[package]]
+name = "toml"
 version = "1.1.8+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20489e00e4d8741d6be680764cc12e270655e375a20d1011e844a9c3379e678d"
@@ -4573,10 +4583,19 @@ dependencies = [
  "indexmap 2.14.2",
  "serde_core",
  "serde_spanned",
- "toml_datetime",
+ "toml_datetime 1.1.2+spec-1.1.0",
  "toml_parser",
  "toml_writer",
- "winnow",
+ "winnow 1.0.4",
+]
+
+[[package]]
+name = "toml_datetime"
+version = "0.7.5+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92e1cfed4a3038bc5a127e35a2d360f145e1f4b971b551a2ba5fd7aedf7e1347"
+dependencies = [
+ "serde_core",
 ]
 
 [[package]]
@@ -4594,7 +4613,7 @@ version = "1.1.5+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "baa693a8032d7e1cada7d0041e96126df243179ff061456783ac7f12bda4744c"
 dependencies = [
- "winnow",
+ "winnow 1.0.4",
 ]
 
 [[package]]
@@ -4732,6 +4751,12 @@ name = "try-lock"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
+
+[[package]]
+name = "typed-path"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ce898823d8cd0f028662d2f349694b1af0a5cc9be83f1d213a00d3147445e1e"
 
 [[package]]
 name = "typenum"
@@ -5275,6 +5300,12 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 
 [[package]]
 name = "winnow"
+version = "0.7.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df79d97927682d2fd8adb29682d1140b343be4ac0f08fd68b7765d9c059d3945"
+
+[[package]]
+name = "winnow"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "23b97319f7b8343df12cc98938e5c3eb436064524c8d2b4e30a1d3a36eecdf81"
@@ -5515,15 +5546,21 @@ dependencies = [
 
 [[package]]
 name = "zip"
-version = "6.0.0"
+version = "9.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eb2a05c7c36fde6c09b08576c9f7fb4cda705990f73b58fe011abf7dfb24168b"
+checksum = "9fffaf455379727f22cc7e9c3cbb53957829e61d7d92d8462d626e7f9114d304"
 dependencies = [
- "arbitrary",
+ "constant_time_eq",
  "crc32fast",
  "flate2",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
+ "libc",
  "memchr",
+ "nix 0.32.0",
+ "typed-path",
+ "windows-sys 0.101.0",
+ "zeroize",
  "zopfli",
 ]
 

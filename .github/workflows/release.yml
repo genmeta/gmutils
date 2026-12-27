@@ -216,20 +216,8 @@ jobs:
           cargo xtask package --overwrite-manifest \
             deb "${deb_args[@]}"
 
-      - name: Verify both commands are included in Debian packages
-        run: |
-          set -euo pipefail
-          count=0
-          while IFS= read -r -d '' package; do
-            if [[ "$(dpkg-deb --field "$package" Package)" != gmutils ]]; then continue; fi
-            staging="$(mktemp -d)"
-            dpkg-deb --extract "$package" "$staging"
-            test -x "$staging/usr/bin/genmeta"
-            test -x "$staging/usr/bin/jade"
-            rm -rf "$staging"
-            count=$((count + 1))
-          done < <(find target -type f -name '*.deb' -print0)
-          test "$count" -gt 0
+      - name: Verify Debian packages and exercise native genmeta
+        run: bash genmeta/tests/scripts/verify-package.sh deb ${LINUX_TARGETS}
 
       - name: Publish S3 for deb artifacts
         id: apt_publish
@@ -353,7 +341,7 @@ jobs:
       - name: Install Linux rpm tooling
         run: |
           sudo apt-get update
-          sudo apt-get install --assume-yes --no-install-recommends rpm
+          sudo apt-get install --assume-yes --no-install-recommends rpm rpm2cpio cpio
           docker info
 
       - name: Validate release configuration
@@ -394,6 +382,9 @@ jobs:
 
           cargo xtask package --overwrite-manifest \
             rpm "${rpm_args[@]}"
+
+      - name: Verify RPM packages and exercise native genmeta
+        run: bash genmeta/tests/scripts/verify-package.sh rpm ${RPM_TARGETS}
 
       - name: Publish S3 for rpm artifacts
         env:
@@ -543,19 +534,8 @@ jobs:
               --target aarch64-apple-darwin \
               --target x86_64-apple-darwin
 
-      - name: Verify both commands are included in macOS archives
-        run: |
-          set -euo pipefail
-          count=0
-          while IFS= read -r -d '' package; do
-            staging="$(mktemp -d)"
-            tar -xzf "$package" -C "$staging"
-            test -x "$staging/genmeta"
-            test -x "$staging/jade"
-            rm -rf "$staging"
-            count=$((count + 1))
-          done < <(find target -type f -name 'gmutils-*-apple-darwin.tar.gz' -print0)
-          test "$count" -gt 0
+      - name: Verify Homebrew archives and exercise native genmeta
+        run: bash genmeta/tests/scripts/verify-package.sh brew aarch64-apple-darwin x86_64-apple-darwin
 
       - name: Publish S3 for Homebrew artifacts
         env:

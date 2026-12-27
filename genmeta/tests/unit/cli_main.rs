@@ -238,3 +238,41 @@ fn launcher_keeps_project_commands_in_the_standalone_jade_binary() {
         assert!(command.find_subcommand(name).is_some());
     }
 }
+
+#[test]
+fn network_declarations_are_read_only_package_metadata() {
+    assert!(Cli::command().find_subcommand("network").is_none());
+    assert!(
+        !Cli::command()
+            .render_long_help()
+            .to_string()
+            .contains("genmeta network")
+    );
+    assert!(Cli::try_parse_from(["genmeta", "network", "show", "agent"]).is_err());
+    assert!(
+        Cli::try_parse_from([
+            "genmeta",
+            "network",
+            "allow",
+            "agent",
+            "--version",
+            "1.0.0",
+            "--target",
+            "api.example"
+        ])
+        .is_err()
+    );
+    assert!(Cli::try_parse_from(["genmeta", "install", "--info", "agent"]).is_ok());
+    assert!(
+        Cli::try_parse_from([
+            "genmeta",
+            "access",
+            "/agent",
+            "allow",
+            "alice.dhttp.net",
+            "--method",
+            "GET"
+        ])
+        .is_ok()
+    );
+}

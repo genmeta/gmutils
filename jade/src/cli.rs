@@ -42,15 +42,18 @@ pub(super) enum Command {
         #[arg(long, requires = "output")]
         overwrite: bool,
     },
-    /// Build, install and watch local projects on the selected development identity
-    #[command(version)]
-    Run {
-        #[arg(default_value = ".")]
-        path: PathBuf,
-        /// Archive previous test data and start with an empty directory
-        #[arg(long)]
-        fresh: bool,
-    },
+    /// Build and install a WAZ persistently on a local or remote Pishoo identity
+    #[command(
+        version,
+        after_help = "Examples:\n  jade deploy\n  jade deploy dev.alex.chen --id bob.lee\n  jade deploy dev.alex.chen --path build/hello-0.1.0.waz"
+    )]
+    Deploy(Deployment),
+    /// Remove the exact unsigned development release, retaining data and dependencies
+    #[command(
+        version,
+        after_help = "Examples:\n  jade undeploy\n  jade undeploy dev.alex.chen --id bob.lee\n  jade undeploy --path build/hello-0.1.0.waz"
+    )]
+    Undeploy(Deployment),
     /// Sign and publish a built package; never rebuild sources
     #[command(version)]
     Publish {
@@ -66,13 +69,26 @@ pub(super) enum Command {
     },
 }
 
+#[derive(clap::Args, Debug)]
+pub(super) struct Deployment {
+    /// Target identity (default: the local caller)
+    target: Option<String>,
+    /// Caller (default: DHTTP default with TARGET, local WAZ author without TARGET)
+    #[arg(long, value_name = "NAME")]
+    id: Option<String>,
+    /// Project directory, jade.toml, or an existing unsigned FILE.waz
+    #[arg(short, long, default_value = ".")]
+    path: PathBuf,
+}
+
 impl Command {
     pub(super) fn name(&self) -> &'static str {
         match self {
             Self::Create { .. } => "create",
             Self::Build { .. } => "build",
             Self::Publish { .. } => "publish",
-            Self::Run { .. } => "run",
+            Self::Deploy(_) => "deploy",
+            Self::Undeploy(_) => "undeploy",
         }
     }
 }
@@ -88,7 +104,24 @@ pub(super) async fn run(command: Command, machine: bool) -> Result<Value> {
             output,
             overwrite,
         } => crate::pack::run(path, output, overwrite).await,
-        Command::Run { path, fresh } => crate::run::run(path, fresh, machine).await,
+        Command::Deploy(Deployment { path, target, id }) => {
+            crate::deploy::run(
+                crate::deploy::Action::Deploy,
+                path,
+                target.as_deref(),
+                id.as_deref(),
+            )
+            .await
+        }
+        Command::Undeploy(Deployment { path, target, id }) => {
+            crate::deploy::run(
+                crate::deploy::Action::Undeploy,
+                path,
+                target.as_deref(),
+                id.as_deref(),
+            )
+            .await
+        }
         Command::Publish {
             file,
             email,
@@ -137,7 +170,7 @@ fn create(path: PathBuf, name: Option<String>, template: Template) -> Result<Val
         .tempdir_in(&parent)?;
     let root = temporary.path();
     let source_name = name.replace('/', "-");
-    let config = json!({"package":{"name":name,"version":"0.1.0","description":format!("{name} application"),"license":"Apache-2.0"},"docs":{"manual":"docs/manual.md"}});
+    let mut config = json!({"package":{"name":name,"version":"0.1.0","description":format!("{name} application"),"license":"Apache-2.0"},"docs":{"manual":"docs/manual.md"}});
     let mut ignore = format!("/{}/\n", crate::project::BUILD_DIR);
     match template {
         Template::Static => {
@@ -180,6 +213,11 @@ fn create(path: PathBuf, name: Option<String>, template: Template) -> Result<Val
         Template::Api => {}
     }
     if matches!(template, Template::Api | Template::Fullstack) {
+        if crate::archive::network_writes_enabled() {
+            let first = crate::archive::FIRST_NETWORK_HOST;
+            config["package"]["pishoo"] = format!(">={first}").into();
+            config["network"] = json!({"domains":[]});
+        }
         fs::create_dir_all(root.join("wasm/src"))?;
         fs::write(
             root.join("wasm/Cargo.toml"),
@@ -196,7 +234,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-pishoo-sdk = {{ version = "=0.1.0-preview.2", git = "https://github.com/genmeta/pishoo.git", rev = "daa6cde34dcabd642136ce662945bdaebb830e0f" }}
+pishoo-sdk = "=0.2.0"
 wasip2 = "=1.0.4"
 serde_json = "1"
 "#
@@ -240,19 +278,44 @@ serde_json = "1"
     if matches!(template, Template::Api | Template::Fullstack) {
         readme.push_str("API: `wasm/src/lib.rs`. Requires Rust with `wasm32-wasip2` installed. Keep `ROUTES` in sync with the handlers.\n\n");
     }
-    readme.push_str("## Develop locally\n\nStart Pishoo, then run:\n\n```sh\njade run\n```\n\nRun and build both use `package.author` when configured. Otherwise they select the `dev` child of your DHTTP default identity, retaining an existing development child. For example, a default of `alex.chen` selects `dev.alex.chen`; a main name `dev.wang` selects `dev.dev.wang`. If neither author nor default is configured, Jade asks you to configure one. It never invents a fallback name. The selected identity needs ordinary hosting credentials; follow Jade's setup hint if they are missing. No developer certificate or subscription is needed. Changes rebuild and install together through Pishoo. Ctrl+C stops watching; installed packages and their data remain.\n\nThe visitor accessing the application can differ from its author and host. Local run does not generate or change the release WAZ.\n\n");
+    readme.push_str(r#"## Deploy
+
+Start Pishoo with the target identity listening. From this directory, deploy your project.
+
+```sh
+jade deploy
+```
+
+Jade builds an unsigned WAZ and installs it on the development identity. Edit the source and repeat `jade deploy` to apply changes. The application, dependencies and data remain installed after Jade exits and Pishoo restarts. To remove this development release while keeping data and dependencies, use `jade undeploy` with the same target and caller.
+
+Use `jade deploy dev.alex.chen --id bob.lee` to send the same build to a different identity that granted Bob deployment permission. Only the caller needs local credentials. The visitor can differ from both the author and the host.
+
+"#);
     if matches!(
         template,
         Template::Static | Template::Web | Template::Fullstack
     ) {
         readme.push_str(&format!(
-            "Open `/app/{app_name}/` on the development identity, using the URL printed by Jade.\n\n"
+            "Open `/app/{app_name}/` on the target identity.\n\n"
         ));
     }
     if matches!(template, Template::Api | Template::Fullstack) {
         readme.push_str(&format!("GET `/{name}/whoami` returns the verified visitor's name, or `anonymous`. The visitor can differ from the hosting identity.\n\n"));
     }
-    readme.push_str(&format!("## Build and publish\n\nAfter testing, build and review the unsigned package, then publish it:\n\n```sh\njade build\n# Review build/{name}-0.1.0.waz, then upload it.\njade publish\n```\n\nThis project starts without `package.author`. With no author, run and build use your default development identity. Build records the author in the WAZ without writing it back to `jade.toml`. Publish uses the existing package's author, even if your default identity has since changed. Build requires no identity credentials or subscription. Publish guides first-time developer setup, signs the existing build, saves the signed WAZ and uploads it without rebuilding sources. Already signed packages are verified and uploaded unchanged. Run after source changes does not update the release; build again before publishing those changes.\n\nTo fix the author and host, add `author = \"dev.alex.chen\"` under `[package]` in `jade.toml`. Configured names never gain or lose `dev.`. Jade commands have no `--id` option. When publishing from a project, its configured author must match the built author. An explicit `jade publish FILE.waz` uses only that package.\n\nBuild output and Cargo's cache go under `build/`. `docs/*.md` manuals are included recursively. Configure external README and CHANGELOG URLs under `[docs]` in `jade.toml`.\n"));
+    readme.push_str(&format!(r#"## Build and publish
+
+```sh
+jade build
+# Review build/{name}-0.1.0.waz before publishing.
+jade publish
+```
+
+This project starts without `package.author`. Jade uses the development child of the DHTTP default identity, retaining an existing development child. To fix the author, add `author = "dev.alex.chen"` under `[package]` in `jade.toml`. Build records this name in the WAZ. Use `--id` with `deploy` or `undeploy` to select the caller.
+
+Build needs no credentials. Publish uses the existing WAZ and its author's developer credentials. It verifies already signed packages and uploads them unchanged. A configured author must match the built author. Use `jade publish FILE.waz` to select a file explicitly.
+
+Build output and Cargo's cache go under `build/`. Jade includes Markdown manuals from `docs/`. Configure external README and CHANGELOG URLs under `[docs]` in `jade.toml`.
+"#));
     fs::write(root.join("README.md"), readme)?;
     commit_directory(root, &target).map_err(|e| {
         Error::new(

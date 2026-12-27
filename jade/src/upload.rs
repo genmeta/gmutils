@@ -1,7 +1,6 @@
 //! Single-package publication; the trusted store validates uploaded releases.
 use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use dhttp_identity::certificate::OwnerHash;
 use http::{HeaderValue, StatusCode, Uri, header};
 use http_body_util::BodyExt;
@@ -109,7 +108,7 @@ pub(super) async fn run(
         }
         let signed = sign_package(files, &local_certificates, &signing_key)
             .map_err(|e| Error::new("E_SIGNATURE_INVALID", e))?;
-        inspect_package(&signed).await?;
+        inspect_package(&signed)?;
         persist_signed_snapshot(&file, &bytes, &signed)?;
         signed
     };
@@ -243,43 +242,27 @@ async fn prepare_project_identity(
 }
 
 fn sign_package(
-    mut files: BTreeMap<String, Vec<u8>>,
+    files: BTreeMap<String, Vec<u8>>,
     certificates: &[qtls::CertificateDer<'_>],
     signing_key: &std::sync::Arc<dyn rustls::sign::SigningKey>,
 ) -> std::result::Result<Vec<u8>, Box<dyn std::error::Error>> {
-    let digest = crate::archive::waz_payload(&files)
-        .map_err(|error| -> Box<dyn std::error::Error> { error })?;
-    let input = crate::package::signature_input(&digest)?;
-    let mut signature = None;
-    for scheme in [
-        qtls::SignatureScheme::RSA_PSS_SHA512,
-        qtls::SignatureScheme::ECDSA_NISTP256_SHA256,
-        qtls::SignatureScheme::ECDSA_NISTP384_SHA384,
-        qtls::SignatureScheme::ED25519,
-    ] {
-        if let Some(signer) = signing_key.choose_scheme(&[scheme]) {
-            signature = Some(signer.sign(&input)?);
-            break;
-        }
-    }
-    let manifest = files
-        .get_mut("manifest.toml")
-        .ok_or("missing manifest.toml")?;
-    if !manifest.ends_with(b"\n") {
-        return Err("unsigned manifest must end with a newline".into());
-    }
-    let signature = json!({"signature":{
-        "version":1,
-        "certificates":certificates.iter().map(|c|STANDARD.encode(c.as_ref())).collect::<Vec<_>>(),
-        "value":STANDARD.encode(signature.ok_or("unsupported signing key")?),
-    }});
-    manifest.extend_from_slice(toml::to_string_pretty(&signature)?.as_bytes());
-    let bytes = crate::archive::waz_write(&files)
-        .map_err(|error| -> Box<dyn std::error::Error> { error })?;
-    if crate::package::payload_digest(&bytes)? != digest {
-        return Err("final package content differs from signed payload".into());
-    }
-    Ok(bytes)
+    // Check the exact bytes that will be signed, including standalone WAZ inputs.
+    let (document, _) =
+        crate::archive::read_manifest(&files, Some(crate::archive::FIRST_NETWORK_HOST))
+            .map_err(|error| -> Box<dyn std::error::Error> { error })?;
+    crate::archive::require_writer(document.get("network").is_some())?;
+    jade_waz::signing::sign_v2(files, certificates, |input| {
+        let signer = signing_key
+            .choose_scheme(&[
+                qtls::SignatureScheme::RSA_PSS_SHA512,
+                qtls::SignatureScheme::ECDSA_NISTP256_SHA256,
+                qtls::SignatureScheme::ECDSA_NISTP384_SHA384,
+                qtls::SignatureScheme::ED25519,
+            ])
+            .ok_or("unsupported signing key")?;
+        Ok(signer.sign(input)?)
+    })
+    .map_err(|err| -> Box<dyn std::error::Error> { err })
 }
 
 /// Resolve a project to its exact prebuilt release; source discovery and build
@@ -289,6 +272,8 @@ async fn read_input(input: &std::path::Path) -> crate::error::Result<(Vec<u8>, V
     crate::pack::reject_url(input.as_os_str()).map_err(|e| Error::new("E_CONFIG_INVALID", e))?;
     let project = if input.is_dir() || input.file_name().is_some_and(|name| name == "jade.toml") {
         let (root, config) = crate::project::read_manifest(input)?;
+        crate::archive::require_writer(config.network.is_some())
+            .map_err(|e| Error::new("E_CONFIG_INVALID", e))?;
         let author = config
             .package
             .author
@@ -329,14 +314,14 @@ async fn read_input(input: &std::path::Path) -> crate::error::Result<(Vec<u8>, V
         .map_err(|e| Error::new("E_PACKAGE_INVALID", e))?;
     let files = crate::archive::waz_read(&bytes).map_err(|e| Error::new("E_PACKAGE_INVALID", e))?;
     // A present signature must verify; never repair or re-sign a damaged release.
-    let metadata = if crate::archive::waz_manifest(&files)
-        .map_err(|e| Error::new("E_PACKAGE_INVALID", e))?
-        .get("signature")
-        .is_some()
-    {
-        inspect_package(&bytes).await?
+    let document =
+        crate::archive::waz_manifest(&files).map_err(|e| Error::new("E_PACKAGE_INVALID", e))?;
+    crate::archive::require_writer(document.get("network").is_some())
+        .map_err(|e| Error::new("E_PACKAGE_INVALID", e))?;
+    let metadata = if document.get("signature").is_some() {
+        inspect_package(&bytes)?
     } else {
-        crate::package::inspect_contents(&bytes).await?
+        crate::package::inspect_contents(&bytes)?
     };
     if let Some((_, config, author)) = project
         && (metadata["name"] != config.package.name
@@ -374,12 +359,9 @@ fn store_uri(path: &str) -> Result<Uri, Whatever> {
 }
 
 pub(crate) async fn init_network() -> Result<(), Whatever> {
-    genmeta_identity::network::init(&[
-        genmeta_identity::network::DnsScheme::Mdns,
-        genmeta_identity::network::DnsScheme::H3,
-    ])
-    .await
-    .whatever_context("Failed to initialize the DHTTP network")
+    genmeta_identity::network::init(dhttp::Scope::Internal | dhttp::Scope::External)
+        .await
+        .whatever_context("Failed to initialize the DHTTP network")
 }
 
 fn verify_store(response: &http::Response<dhttp::Body>) -> Result<(), Whatever> {
@@ -399,6 +381,14 @@ async fn read_response(
     content_type: &str,
 ) -> Result<http::Response<Vec<u8>>, Whatever> {
     verify_store(&response)?;
+    read_bounded_response(response, limit, content_type).await
+}
+
+pub(super) async fn read_bounded_response(
+    response: http::Response<dhttp::Body>,
+    limit: usize,
+    content_type: &str,
+) -> Result<http::Response<Vec<u8>>, Whatever> {
     let (parts, mut body) = response.into_parts();
     if matches!(parts.status, StatusCode::OK | StatusCode::CREATED)
         && !parts
@@ -408,7 +398,7 @@ async fn read_response(
             .and_then(|v| v.split(';').next())
             .is_some_and(|v| v.trim().eq_ignore_ascii_case(content_type))
     {
-        whatever!("unexpected store response Content-Type");
+        whatever!("unexpected response Content-Type");
     }
     if let Some(length) = parts.headers.get(header::CONTENT_LENGTH) {
         let length = length
@@ -417,27 +407,27 @@ async fn read_response(
             .and_then(|v| v.parse::<u64>().ok())
             .whatever_context("invalid response Content-Length")?;
         if length > limit as u64 {
-            whatever!("store response exceeds its size limit");
+            whatever!("response exceeds its size limit");
         }
     }
     let mut bytes = Vec::new();
     while let Some(frame) = body.frame().await {
         let frame = frame
             .map_err(|e| std::io::Error::other(e.to_string()))
-            .whatever_context("failed to read store response")?;
+            .whatever_context("failed to read response")?;
         let data = frame
             .into_data()
             .map_err(|_| std::io::Error::other("unsupported response trailers"))
-            .whatever_context("store response trailers are unsupported")?;
+            .whatever_context("response trailers are unsupported")?;
         if data.len() > limit.saturating_sub(bytes.len()) {
-            whatever!("store response exceeds its size limit");
+            whatever!("response exceeds its size limit");
         }
         bytes.extend_from_slice(&data);
     }
     if let Some(length) = parts.headers.get(header::CONTENT_LENGTH)
         && length.to_str().ok().and_then(|v| v.parse::<usize>().ok()) != Some(bytes.len())
     {
-        whatever!("store response length differs from Content-Length");
+        whatever!("response length differs from Content-Length");
     }
     Ok(http::Response::from_parts(parts, bytes))
 }
@@ -566,6 +556,9 @@ fn release_metadata(
         if release[key] != metadata[key] {
             whatever!("store release {key} differs from signed package");
         }
+    }
+    if release.get("pishoo_version") != metadata.get("pishoo_version") {
+        whatever!("store host requirement differs from signed package");
     }
     if release["author_owner_hash"] != owner {
         whatever!("store release author owner_hash mismatch");
