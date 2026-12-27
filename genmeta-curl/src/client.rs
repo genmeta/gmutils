@@ -11,6 +11,7 @@ use crate::{
 
 pub(crate) struct ClientSession {
     pub(crate) endpoint: dhttp::Endpoint,
+    pub(crate) resolver: std::sync::Arc<dyn qdns::Service>,
     pub(crate) connect_timeout: Duration,
 }
 
@@ -80,7 +81,7 @@ pub(crate) async fn setup_client(options: &mut Options) -> Result<ClientSession,
         error::MissingAuthoritySnafu
     );
 
-    genmeta_identity::network::init_with_interfaces(&options.dns, &options.binds)
+    let resolver = genmeta_identity::network::request_resolver(&options.dns, &options.binds)
         .await
         .context(error::BuildEndpointSnafu)?;
     let endpoint = match &identity_profile {
@@ -96,6 +97,7 @@ pub(crate) async fn setup_client(options: &mut Options) -> Result<ClientSession,
 
     Ok(ClientSession {
         endpoint,
+        resolver,
         connect_timeout,
     })
 }

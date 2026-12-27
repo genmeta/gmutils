@@ -289,7 +289,7 @@ genmeta curl --anonymous -v https://alice.smith.dhttp.net/
 
 `-d` 按字面发送字符串，没有读取 `@file` 的语义；文件请求体使用 `-T`，需要其他方法时与 `-X` 配合。此工具使用 DHTTP/3 传输，URL 写作 `https://` 也不表示会改用普通 HTTPS 客户端。
 
-进阶选项 `--dns mdns,h3` 可选择解析源；`--interface '*'` 是当前唯一支持的出站接口值。两项在 release 构建的帮助中隐藏。
+进阶选项 `--dns mdns,h3` 可选择解析源。curl 和 proxy 使用 H3 时会用系统 DNS 解析配置的 H3 服务器名。只有显式选择 `system` 时才用系统 DNS 查询其他目标。`--interface '*'` 是当前唯一支持的出站接口值。两项在 release 构建的帮助中隐藏。
 
 ## 本地正向代理：proxy
 

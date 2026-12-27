@@ -82,10 +82,9 @@ pub async fn run(mut options: Options) -> Result<(), Error> {
             .body(http_body_util::StreamBody::new(body))
             .context(curl_error::BuildRequestSnafu)?;
         let (sending, response) = match tokio::time::timeout(session.connect_timeout, async {
-            let resolver = qdns::NameService::get();
             let uri = dhttp::expand_uri(session.endpoint.name(), plan.uri.clone())?;
             let name = lookup_name(&uri)?;
-            let records = resolver.lookup(&name, "", None).await?;
+            let records = session.resolver.lookup(&name, "", None).await?;
             wait_for_path(dhttp::AddressBook::global(), records).await?;
             session.endpoint.exchange(request).await
         })
