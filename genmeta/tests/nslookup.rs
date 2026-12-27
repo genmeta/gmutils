@@ -99,6 +99,16 @@ fn rejected(output: Output, reason: &str) {
 
 // Release jobs pass the absolute path extracted from the package to these same tests.
 #[tokio::test]
+async fn nslookup_initializes_multicast_dns_on_a_cold_start() {
+    let cli = Cli::new(None);
+    // Resolve a loopback literal without depending on a multicast peer.
+    resolved(
+        cli.run(&["nslookup", "127.0.0.1", "system,mdns", "--anonymous"])
+            .await,
+    );
+}
+
+#[tokio::test]
 async fn nslookup_validates_cached_ocsp_on_a_cold_start() {
     let cli = Cli::new(None);
     let version = cli.run(&["--version"]).await;

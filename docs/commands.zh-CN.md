@@ -289,7 +289,7 @@ genmeta curl --anonymous -v https://alice.smith.dhttp.net/
 
 `-d` 按字面发送字符串，没有读取 `@file` 的语义；文件请求体使用 `-T`，需要其他方法时与 `-X` 配合。此工具使用 DHTTP/3 传输，URL 写作 `https://` 也不表示会改用普通 HTTPS 客户端。
 
-进阶选项 `--dns mdns,h3` 可选择解析源；`--interface '*'` 是当前唯一支持的出站接口值。两项在 release 构建的帮助中隐藏。
+进阶选项 `--dns mdns,h3` 可选择解析源。curl 和 proxy 使用 H3 时会用系统 DNS 解析配置的 H3 服务器名。只有显式选择 `system` 时才用系统 DNS 查询其他目标。`--interface '*'` 是当前唯一支持的出站接口值。两项在 release 构建的帮助中隐藏。
 
 ## 本地正向代理：proxy
 
@@ -360,11 +360,12 @@ genmeta discover [DOMAIN] [--interface NAME_OR_IP]
 
 ```sh
 genmeta discover
+genmeta discover alice.smith
 genmeta discover --interface en0
 genmeta discover --interface 192.168.1.10
 ```
 
-省略 `DOMAIN` 时不限定发现结果名称。指定时按名称／后缀过滤，也会匹配补上当前构建所配置 DHTTP mDNS 服务后缀的名称。`--interface` 可重复，按接口名或本地 IP 筛选，默认 `'*'`；该选项在 release 帮助中隐藏。
+省略 `DOMAIN` 时查询服务名并监听局域网应答。只回答精确名称的设备可能不会主动出现。指定 `alice.smith` 时，命令还会在局域网查询 `alice.smith._dhttp.local`，同时按名称或后缀过滤应答。已带服务后缀的名称可直接使用。`--interface` 可重复，按接口名或本地 IP 筛选，默认 `'*'`。该选项在 release 帮助中隐藏。
 
 ## 网络诊断：doctor
 

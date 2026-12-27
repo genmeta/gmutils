@@ -5,7 +5,7 @@ use ddns::{
     DHTTP_MDNS_SERVICE_DOMAIN, DHTTP_NAME_SERVICE, H3Resolver, Mdns, MdnsBinding, Resolver,
 };
 use dhttp::{Scope, Scopes};
-use qdns::{EndpointAddr, NameService};
+use qdns::{EndpointAddr, NameService, Publish, Resolve};
 use tokio::sync::OnceCell;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -123,6 +123,73 @@ pub async fn init_with_interfaces(schemes: &[DnsScheme], binds: &[String]) -> dh
         ));
     }
     Ok(())
+}
+
+/// Return only the requested sources for application lookups. QUIC takes a
+/// separate snapshot to connect to the configured H3 DNS origin.
+pub async fn request_resolver(
+    schemes: &[DnsScheme],
+    binds: &[String],
+) -> dhttp::Result<Arc<dyn qdns::Service>> {
+    static REQUESTED: OnceCell<Arc<dyn qdns::Service>> = OnceCell::const_new();
+    init_with_interfaces(schemes, binds).await?;
+    let requested = REQUESTED
+        .get_or_try_init(|| async {
+            let requested = NameService::get();
+            if schemes.contains(&DnsScheme::H3) && !schemes.contains(&DnsScheme::System) {
+                NameService::add(Arc::new(H3Bootstrap::new(DHTTP_NAME_SERVICE)?));
+            }
+            Ok::<_, dhttp::Error>(requested)
+        })
+        .await?;
+    Ok(requested.clone())
+}
+
+#[derive(Debug)]
+struct H3Bootstrap(String);
+
+impl H3Bootstrap {
+    fn new(origin: &str) -> io::Result<Self> {
+        let url = reqwest::Url::parse(origin).map_err(io::Error::other)?;
+        let host = url.host_str().ok_or(io::ErrorKind::InvalidInput)?;
+        Ok(Self(
+            qdns::split_name_port(host)
+                .0
+                .trim_end_matches('.')
+                .to_owned(),
+        ))
+    }
+}
+
+impl fmt::Display for H3Bootstrap {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("H3 DNS bootstrap resolver")
+    }
+}
+
+impl Resolve for H3Bootstrap {
+    fn lookup<'a>(
+        &'a self,
+        hostname: &'a str,
+        servname: &'a str,
+        family: Option<qdns::Family>,
+    ) -> qdns::ResolveFuture<'a> {
+        let (host, _) = qdns::split_name_port(hostname);
+        if host.trim_end_matches('.').eq_ignore_ascii_case(&self.0) {
+            qdns::SystemDNS.lookup(hostname, servname, family)
+        } else {
+            Box::pin(std::future::ready(Err(io::ErrorKind::NotFound.into())))
+        }
+    }
+}
+
+impl Publish for H3Bootstrap {
+    fn publish<'a>(
+        &'a self,
+        endpoints: &mut dyn Iterator<Item = EndpointAddr>,
+    ) -> qdns::PublishFuture<'a> {
+        qdns::SystemDNS.publish(endpoints)
+    }
 }
 
 async fn start_mdns() -> dhttp::Result<Mdns> {

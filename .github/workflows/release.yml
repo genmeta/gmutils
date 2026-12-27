@@ -31,6 +31,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
+      - name: Check the production mDNS service name
+        run: |
+          if [[ "$DHTTP_MDNS_SERVICE_DOMAIN" != "_dhttp.local" ]]; then
+            echo "::error::DHTTP_MDNS_SERVICE_DOMAIN must be _dhttp.local without a leading dot"
+            exit 1
+          fi
+
       - name: Skip GitHub Release for dry-run
         if: ${{ !(github.ref_type == 'tag' && startsWith(github.ref_name, 'v')) }}
         run: echo "not a v* tag; skipping GitHub Release creation"

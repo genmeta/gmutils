@@ -22,7 +22,7 @@ pub struct Options {
     #[arg(long, global = true)]
     verb: bool,
 
-    /// Domain name to discover (e.g. _dhttp.local)
+    /// Name to query and filter by (e.g. alice.smith or alice.smith._dhttp.local)
     #[arg(value_name = "DOMAIN", default_value = "")]
     domain: String,
 
@@ -43,8 +43,37 @@ fn domain_with_default_mdns_service(domain: &str) -> String {
     }
 }
 
-fn discovery_query() -> Packet {
-    Packet::query(DHTTP_MDNS_SERVICE_DOMAIN, 0)
+struct DiscoveryFilter {
+    domain: String,
+    local_name: String,
+}
+
+impl DiscoveryFilter {
+    fn new(domain: &str) -> Self {
+        let domain = domain.trim_end_matches('.').to_ascii_lowercase();
+        let local_name = domain_with_default_mdns_service(&domain);
+        Self { domain, local_name }
+    }
+
+    fn query(&self) -> Packet {
+        let mut query = Packet::query(DHTTP_MDNS_SERVICE_DOMAIN, 0);
+        // Keep the service question for discovery. Some peers answer only the exact name.
+        if !self.local_name.is_empty() && self.local_name != DHTTP_MDNS_SERVICE_DOMAIN {
+            query
+                .questions
+                .extend(Packet::query(&self.local_name, 0).questions);
+        }
+        query
+    }
+
+    fn matches(&self, name: &str) -> bool {
+        let name = name.trim_end_matches('.').to_ascii_lowercase();
+        let matches = |suffix: &str| {
+            name.strip_suffix(suffix)
+                .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('.'))
+        };
+        self.domain.is_empty() || matches(&self.domain) || matches(&self.local_name)
+    }
 }
 
 fn init_tracing(verb: bool) {
@@ -63,7 +92,8 @@ fn init_tracing(verb: bool) {
 pub async fn run(options: Options) {
     init_tracing(options.verb);
 
-    let query = match discovery_query().to_bytes() {
+    let filter = DiscoveryFilter::new(&options.domain);
+    let query = match filter.query().to_bytes() {
         Ok(query) => query,
         Err(error) => {
             eprintln!("Failed to encode mDNS discovery query: {error}");
@@ -124,26 +154,13 @@ pub async fn run(options: Options) {
         });
     }
     drop(sender);
-    let with_suffix = domain_with_default_mdns_service(&options.domain);
-
-    let matches_domain = |name: &str, domain: &str| {
-        if domain.is_empty() {
-            true
-        } else {
-            name == domain || name.ends_with(&format!(".{domain}"))
-        }
-    };
-
     let mut domain_set = HashSet::new();
 
     while let Some(packet) = receiver.recv().await {
         let records: HashMap<_, HashSet<_>> = packet
             .answers
             .iter()
-            .filter(|a| {
-                matches_domain(a.name(), &options.domain)
-                    || matches_domain(a.name(), with_suffix.as_str())
-            })
+            .filter(|a| filter.matches(a.name()))
             .fold(HashMap::new(), |mut map, record| {
                 map.entry(record.name().to_string())
                     .or_default()

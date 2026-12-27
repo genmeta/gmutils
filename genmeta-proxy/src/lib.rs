@@ -324,7 +324,7 @@ pub async fn run(options: Options) -> Result<(), Error> {
     init_tracing(&options)?;
 
     let identity_profile = load_identity_profile(&options).await?;
-    genmeta_identity::network::init_with_interfaces(&options.dns, &options.binds)
+    genmeta_identity::network::request_resolver(&options.dns, &options.binds)
         .await
         .context(BuildEndpointSnafu)?;
     let (client_updates, client) = watch::channel(match &identity_profile {
