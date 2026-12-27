@@ -22,7 +22,7 @@ pub struct Options {
     #[arg(long, global = true)]
     verb: bool,
 
-    /// Domain name to discover (e.g. _dhttp.local)
+    /// Name to query and filter by (e.g. alice.smith or alice.smith._dhttp.local)
     #[arg(value_name = "DOMAIN", default_value = "")]
     domain: String,
 
@@ -43,8 +43,15 @@ fn domain_with_default_mdns_service(domain: &str) -> String {
     }
 }
 
-fn discovery_query() -> Packet {
-    Packet::query(DHTTP_MDNS_SERVICE_DOMAIN, 0)
+fn discovery_query(with_suffix: &str) -> Packet {
+    let mut query = Packet::query(DHTTP_MDNS_SERVICE_DOMAIN, 0);
+    // Keep the service question for discovery. Some peers answer only the exact name.
+    if !with_suffix.is_empty() && with_suffix != DHTTP_MDNS_SERVICE_DOMAIN {
+        query
+            .questions
+            .extend(Packet::query(with_suffix, 0).questions);
+    }
+    query
 }
 
 fn init_tracing(verb: bool) {
@@ -63,7 +70,9 @@ fn init_tracing(verb: bool) {
 pub async fn run(options: Options) {
     init_tracing(options.verb);
 
-    let query = match discovery_query().to_bytes() {
+    let domain = options.domain.trim_end_matches('.').to_ascii_lowercase();
+    let with_suffix = domain_with_default_mdns_service(&domain);
+    let query = match discovery_query(&with_suffix).to_bytes() {
         Ok(query) => query,
         Err(error) => {
             eprintln!("Failed to encode mDNS discovery query: {error}");
@@ -124,8 +133,6 @@ pub async fn run(options: Options) {
         });
     }
     drop(sender);
-    let with_suffix = domain_with_default_mdns_service(&options.domain);
-
     let matches_domain = |name: &str, domain: &str| {
         if domain.is_empty() {
             true
@@ -141,8 +148,7 @@ pub async fn run(options: Options) {
             .answers
             .iter()
             .filter(|a| {
-                matches_domain(a.name(), &options.domain)
-                    || matches_domain(a.name(), with_suffix.as_str())
+                matches_domain(a.name(), &domain) || matches_domain(a.name(), with_suffix.as_str())
             })
             .fold(HashMap::new(), |mut map, record| {
                 map.entry(record.name().to_string())

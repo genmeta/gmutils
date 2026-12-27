@@ -360,11 +360,12 @@ genmeta discover [DOMAIN] [--interface NAME_OR_IP]
 
 ```sh
 genmeta discover
+genmeta discover alice.smith
 genmeta discover --interface en0
 genmeta discover --interface 192.168.1.10
 ```
 
-省略 `DOMAIN` 时不限定发现结果名称。指定时按名称／后缀过滤，也会匹配补上当前构建所配置 DHTTP mDNS 服务后缀的名称。`--interface` 可重复，按接口名或本地 IP 筛选，默认 `'*'`；该选项在 release 帮助中隐藏。
+省略 `DOMAIN` 时查询服务名并监听局域网应答。只回答精确名称的设备可能不会主动出现。指定 `alice.smith` 时，命令还会在局域网查询 `alice.smith._dhttp.local`，同时按名称或后缀过滤应答。已带服务后缀的名称可直接使用。`--interface` 可重复，按接口名或本地 IP 筛选，默认 `'*'`。该选项在 release 帮助中隐藏。
 
 ## 网络诊断：doctor
 
