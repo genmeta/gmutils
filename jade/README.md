@@ -1,5 +1,12 @@
 # Jade
 
+[中文教程 · 用 Jade 开发能发 HTTP 请求的应用](NETWORK.zh-CN.md)
+
+Jade 0.1.6 supports outbound HTTP and HTTPS declarations in builds, development
+deployments and signed releases. The API and fullstack templates start with
+`domains = []`. Edit the existing `[network]` table to allow only the destinations
+your backend uses. See [project configuration](REFERENCE.md#outbound-http-and-https).
+
 WAZ v2 dependencies and the optional host requirement use [Cargo version requirements](https://doc.rust-lang.org/cargo/reference/specifying-dependencies.html#version-requirement-syntax).
 A bare `1.2.3` has the same meaning as `^1.2.3`. Use `=1.2.3` for an exact pin.
 Commas require all comparisons to hold. Jade preserves the original requirement

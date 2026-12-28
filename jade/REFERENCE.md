@@ -282,6 +282,34 @@ Backend discovery replaces the old `[backend]` and `[backend.host]` sections;
 remove them from existing projects. Host capabilities need no purpose declarations.
 The package itself retains its actual `author`. New dependency entries contain only `name` and `version`; readers preserve historical signed dependencies with authors.
 
+## Outbound HTTP and HTTPS
+
+Jade 0.1.6 creates API and fullstack projects with an empty allowlist.
+For an existing backend, add the host requirement to the existing package
+table, preserving any stricter requirements. Edit the top-level network table.
+
+```toml
+[package]
+# Keep your other package fields.
+pishoo = ">=0.9.5"
+
+[network]
+domains = ["api.example.com", "http://127.0.0.1:8080"]
+```
+
+Only a Lib can declare ordinary outbound destinations. A bare DNS name
+allows public HTTPS on port 443. For other ports, plain HTTP, or IPs use
+an explicit origin without a path. Keep paths and queries in the WASI HTTP
+request. Declare each subdomain separately. The limit is 100 distinct targets.
+An empty list denies ordinary outbound requests. Projects without the table
+retain legacy DHttp addressing. In explicit mode use `~`, `team.lab~` or
+`team.lab.dhttp.net` for DHttp requests.
+
+Check `result.addressing` in `jade build --json`. Redeploy after changes.
+`jade publish` uses the existing WAZ, so rebuild and inspect it before
+publishing. See the [manifest rules](FORMAT.md#network-declaration) and
+[worked example in Chinese](NETWORK.zh-CN.md).
+
 ## Write a Rust API
 
 ```sh

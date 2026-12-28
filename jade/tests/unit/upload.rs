@@ -627,7 +627,7 @@ async fn real_http3_publish_retry_dependencies_and_read_only_recovery() {
 }
 
 #[tokio::test]
-async fn publication_rejects_network_before_credentials_or_signing() {
+async fn publication_signs_valid_network_and_rejects_changes_to_signed_bytes() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("demo.waz");
     let author = local("alice.dhttp.net", &"a".repeat(64));
@@ -656,21 +656,18 @@ async fn publication_rejects_network_before_credentials_or_signing() {
                 .key_provider
                 .load_private_key(key)
                 .unwrap();
-            assert!(
-                sign_package(files, &certificates, &key)
-                    .unwrap_err()
-                    .to_string()
-                    .contains("[network]")
+            assert_eq!(read_input(&path).await.unwrap().0, candidate);
+            let signed = sign_package(files, &certificates, &key).unwrap();
+            assert_eq!(
+                inspect_package(&signed).unwrap()["addressing"],
+                metadata["addressing"]
             );
         } else {
             assert_eq!(
-                inspect_package(&candidate).unwrap_err().code,
+                read_input(&path).await.unwrap_err().code,
                 "E_SIGNATURE_INVALID"
             );
         }
-        let error = read_input(&path).await.unwrap_err();
-        assert_eq!(error.code, "E_PACKAGE_INVALID");
-        assert!(error.message.contains("[network]"));
         assert_eq!(std::fs::read(&path).unwrap(), candidate);
     }
 }

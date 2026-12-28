@@ -1,9 +1,9 @@
-//! Only this task can create and sign network-aware snapshots. No store connection.
+//! Build and sign real network-aware snapshots without a store connection.
 use std::fs;
 
 use super::*;
 use crate::{
-    archive::{CANDIDATE, waz_manifest, waz_read, waz_write},
+    archive::{waz_manifest, waz_read, waz_write},
     cli::{Command, Template},
 };
 
@@ -24,7 +24,7 @@ async fn create(path: &Path, template: Template) -> Value {
 }
 
 #[tokio::test]
-async fn templates_only_opt_in_backend_projects_in_the_candidate() {
+async fn only_backend_templates_declare_explicit_empty_network() {
     let root = tempfile::tempdir().unwrap();
     for (name, template, backend) in [
         ("api", Template::Api, true),
@@ -32,29 +32,16 @@ async fn templates_only_opt_in_backend_projects_in_the_candidate() {
         ("static", Template::Static, false),
         ("web", Template::Web, false),
     ] {
-        let ordinary = create(&root.path().join(format!("old-{name}")), template).await;
-        assert!(ordinary.get("network").is_none());
-        assert!(ordinary["package"].get("pishoo").is_none());
         let path = root.path().join(name);
-        let doc = CANDIDATE
-            .scope((), async {
-                let doc = create(&path, template).await;
-                crate::project::read(&path).unwrap();
-                doc
-            })
-            .await;
+        let doc = create(&path, template).await;
+        crate::project::read(&path).unwrap();
         if backend {
             assert_eq!(doc["network"], json!({"domains":[]}));
             assert_eq!(doc["package"]["pishoo"], ">=0.9.5");
-            // The ordinary reader understands H. Building and publishing
-            // stay gated independently, before compiling sources or loading credentials.
-            assert!(crate::project::read(&path).is_ok());
-            let error = crate::pack::build(path.clone(), None, false, None)
-                .await
-                .unwrap_err();
-            assert!(error.message.contains("[network]"));
-            let error = read_input(&path).await.unwrap_err();
-            assert!(error.message.contains("[network]"));
+            assert_eq!(
+                read_input(&path).await.unwrap_err().code,
+                "E_BUILD_REQUIRED"
+            );
         } else {
             assert!(doc.get("network").is_none());
             assert!(doc["package"].get("pishoo").is_none());
@@ -77,10 +64,6 @@ fn component(root: &Path) {
 
 #[tokio::test]
 async fn project_declarations_fail_before_build_or_overwrite() {
-    CANDIDATE.scope((), reject_bad_projects()).await;
-}
-
-async fn reject_bad_projects() {
     let root = tempfile::tempdir().unwrap();
     let base = "[package]\nname='hello'\nversion='0.1.0'\nauthor='developer'\ndescription='Test'\nlicense='MIT'\n";
     let file = root.path().join("jade.toml");
@@ -107,6 +90,9 @@ async fn reject_bad_projects() {
         "domains=[]\nversion=1".into(),
         "domains=[]\npath='/'".into(),
         "domains=[1]".into(),
+        "domains=['api.example','https://API.EXAMPLE:443']".into(),
+        "domains=['https://api.example/a']".into(),
+        "domains=['http://192.168.1.2:0']".into(),
         "".into(),
     ];
     bad.push(format!(
@@ -260,7 +246,7 @@ async fn snapshots(output: &Path) {
 #[tokio::test]
 async fn verify_original_host_floor_before_signing() {
     let temp = tempfile::tempdir().unwrap();
-    CANDIDATE.scope((), snapshots(temp.path())).await;
+    snapshots(temp.path()).await;
     for name in ["empty", "exact", "legacy"] {
         let bytes = fs::read(temp.path().join(format!("{name}.waz"))).unwrap();
         let metadata = inspect_package(&bytes).unwrap();
@@ -273,7 +259,7 @@ async fn verify_original_host_floor_before_signing() {
             }
         );
         let file = temp.path().join(format!("{name}.waz"));
-        assert_eq!(read_input(&file).await.is_ok(), name == "legacy");
+        assert_eq!(read_input(&file).await.unwrap().0, bytes);
         assert_eq!(fs::read(&file).unwrap(), bytes);
     }
 }
@@ -283,5 +269,5 @@ async fn verify_original_host_floor_before_signing() {
 async fn export_candidate_snapshots() {
     let out = PathBuf::from(std::env::var_os("WAZ_CANDIDATE_OUTPUT").unwrap());
     fs::create_dir(&out).unwrap();
-    CANDIDATE.scope((), snapshots(&out)).await;
+    snapshots(&out).await;
 }

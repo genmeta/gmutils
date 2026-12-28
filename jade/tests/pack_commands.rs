@@ -14,7 +14,7 @@ use test_identity::create as identity;
 
 fn package(bytes: Vec<u8>) -> std::collections::BTreeMap<String, Vec<u8>> {
     let files = archive::read_v2(&bytes).unwrap();
-    archive::waz_layout(&files, &archive::waz_manifest(&files).unwrap()).unwrap();
+    archive::read_manifest_with_network(&files, &"0.9.5".parse().unwrap()).unwrap();
     files
 }
 
@@ -453,6 +453,43 @@ fn backend_build_explains_legacy_addressing_without_rewriting_sources_or_waz() {
     fails(&pack(&temp.path().join("home"), &input, &[]), "[network]");
     assert_eq!(std::fs::read_to_string(&manifest).unwrap(), explicit);
     assert_eq!(std::fs::read(file).unwrap(), original);
+}
+
+#[test]
+fn backend_build_preserves_empty_and_explicit_network_destinations() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("lib");
+    project(&input, "lib", "pishoo='>=0.9.5'");
+    let manifest = input.join("jade.toml");
+    let source = std::fs::read_to_string(&manifest).unwrap();
+    for domains in [
+        json!([]),
+        json!([
+            "api.example.com",
+            "http://127.0.0.1:8080",
+            "https://[fd00::1]:8443"
+        ]),
+    ] {
+        let config = format!("{source}\n[network]\ndomains = {domains}\n");
+        std::fs::write(&manifest, &config).unwrap();
+        let built = Command::new(env!("CARGO_BIN_EXE_jade"))
+            .current_dir(&input)
+            .arg("build")
+            .output()
+            .unwrap();
+        assert!(built.status.success(), "{built:?}");
+        let report = String::from_utf8(built.stdout).unwrap();
+        if domains == json!([]) {
+            assert!(report.contains("No ordinary HTTP/HTTPS destinations"));
+        } else {
+            assert!(report.contains(&domains.to_string()));
+        }
+        let files = package(std::fs::read(input.join("build/hello-1.0.0.waz")).unwrap());
+        let release = archive::waz_manifest(&files).unwrap();
+        assert_eq!(release["network"], json!({"version":1,"domains":domains}));
+        assert_eq!(release["package"]["pishoo-version"], ">=0.9.5");
+        assert_eq!(std::fs::read_to_string(&manifest).unwrap(), config);
+    }
 }
 
 #[test]

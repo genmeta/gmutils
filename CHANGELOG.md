@@ -1,11 +1,16 @@
 # Changelog
 
-## [0.9.5] - Unreleased
+## [0.9.6] - 2026-12-28
+
+- Bundle Jade 0.1.6. Build, deploy, sign and publish WAZ v2 packages with exact HTTP and HTTPS destinations. Existing projects without a declaration retain legacy addressing.
+- Start API and fullstack projects with an empty outbound list and Pishoo SDK 0.2.1. Show the effective destinations when building. See the [Chinese developer guide](jade/NETWORK.zh-CN.md).
+
+## [0.9.5] - 2026-12-28
 
 - Verify the multicast DNS service name and initialize discovery with the packaged CLI before distribution.
 - Query the exact local name in `genmeta discover NAME` so a quiet host can respond without another lookup.
 - Resolve the configured H3 DNS server for curl and proxy while keeping application lookups on their selected sources.
-- Read explicit HTTP and HTTPS origins including IP addresses and custom ports. Display the selected release’s declaration in genmeta. Jade still blocks building and publishing packages with new network declarations.
+- Read explicit HTTP and HTTPS origins including IP addresses and custom ports. Display the selected release’s declaration in genmeta. Jade 0.1.5 blocked building and publishing packages with new network declarations.
 - Bundle Jade 0.1.5 with persistent deploy and undeploy commands and a published SDK for new projects.
 - Use the authenticated host version for default package discovery on Pishoo 0.9.5 and later. Check the installed version before committing an independent update.
 - Share WAZ parsing with Pishoo and Registry through jade-waz 0.1.0. Preserve exact v1 dependencies and Cargo-compatible v2 requirements.

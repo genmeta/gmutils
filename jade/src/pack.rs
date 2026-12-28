@@ -28,8 +28,6 @@ pub(super) async fn build(
 ) -> crate::error::Result<(Value, Vec<u8>)> {
     use crate::error::Error;
     let (project, config) = crate::project::read(&path)?;
-    crate::archive::require_writer(config.network.is_some())
-        .map_err(|e| Error::new("E_CONFIG_INVALID", e))?;
     let author =
         crate::identity::select(config.package.author.as_deref().or(inherited_author)).await?;
     let id = format!("{author}/{}", config.package.name);

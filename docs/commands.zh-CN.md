@@ -394,6 +394,8 @@ genmeta doctor net --id alice.smith --global
 
 Jade 使用 `jade.toml`，支持静态页面、npm/pnpm 前端构建、Rust HTTP API 和已有 Component。build 校验内容并生成未签名包；publish 对已有构建签名，或验证已有签名后原样上传。设计与验收标准见 [实施规划](../jade/IMPLEMENTATION_PLAN.md)。
 
+使用 Jade 0.1.6 及以上版本开发需要访问外部服务的应用，请看[网络应用开发指南](../jade/NETWORK.zh-CN.md)。`api` 和 `fullstack` 模板默认生成空的 `network.domains`。编辑目标列表后运行 `jade deploy`，通过 `jade build --json` 核对实际打包的声明。
+
 ### create：创建项目
 
 ```sh
@@ -464,7 +466,7 @@ license = "Apache-2.0"
 
 Rust 后端自动从根目录的 `Cargo.toml`、`wasm/Cargo.toml` 或 `lib/Cargo.toml` 发现，多个 Rust 工程会报错。没有 Rust 源码时，使用根目录预编译的 `lib.wasm`；源码旁的旧产物不参与选择。安装 `wasm32-wasip2` 目标后，在 `wasm/src/lib.rs` 中直接使用 `wasip2` 实现 HTTP 入口和业务逻辑，修改路由时同步更新文件末尾的 `ROUTES` 元数据。Jade 调用 Cargo，并根据路由元数据生成和嵌入 OpenAPI，无需另写构建脚本，也无需 `[backend]` 或宿主能力用途声明。完整配置见 [Jade 参考](../jade/REFERENCE.md)。
 
-只有 `deploy` 和 `undeploy` 接受 `--id`。构建时，已配置 `package.author` 时使用该实际名字；否则选择 DHTTP 默认主名字的 dev 子名字，默认已经是开发子名字则原样使用。两者都没有时返回 `E_IDENTITY_REQUIRED`，不扫描本地凭据或使用硬编码兜底。默认 `dev.wang` 对应 `dev.dev.wang`。作者接受短名／全名，不自动添加或剥离 `dev.`。例如在 `[package]` 中设置 `author = "dev.alex.chen"`，即可固定作者和本地宿主。凭据沿用 DHTTP 身份目录约定，支持 `DHTTP_HOME`。build 仅把作者写入 WAZ，不回写 jade.toml；run 不生成或修改正式 WAZ。访问者由客户端独立选择身份。
+只有 `deploy` 和 `undeploy` 接受 `--id`。构建时，已配置 `package.author` 时使用该实际名字；否则选择 DHTTP 默认主名字的 dev 子名字，默认已经是开发子名字则原样使用。两者都没有时返回 `E_IDENTITY_REQUIRED`，不扫描本地凭据或使用硬编码兜底。默认 `dev.wang` 对应 `dev.dev.wang`。作者接受短名／全名，不自动添加或剥离 `dev.`。例如在 `[package]` 中设置 `author = "dev.alex.chen"`，即可固定作者和本地宿主。凭据沿用 DHTTP 身份目录约定，支持 `DHTTP_HOME`。build 仅把作者写入 WAZ，不回写 jade.toml。访问者由客户端独立选择身份。
 
 包默认写入 `build/NAME-VERSION.waz`，Rust 编译缓存位于 `build/target/`，与前端的 `web/dist/` 或根目录 `dist/` 分开。内容收集会排除 `build/` 和旧版 `.jade/`；已有项目应将 `/build/` 加入 `.gitignore`。重复构建可以原子更新同包、同版本、同 owner 的有效产物；失败保留旧包。显式 `-o` 文件已存在时需加 `--overwrite`。
 
