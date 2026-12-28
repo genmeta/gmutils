@@ -138,6 +138,7 @@ fn inspect_build(bytes: &[u8], unsigned_only: bool) -> crate::error::Result<(Val
                 backend,
                 text(&metadata, "version")?,
                 text(&metadata, "author")?,
+                metadata["pishoo_version"].as_str(),
             )?;
         }
         for key in ["title", "description", "license"] {

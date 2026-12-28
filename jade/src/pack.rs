@@ -190,7 +190,12 @@ async fn build_files(
     if !backend.is_empty() {
         embed_compat(&mut backend, config.package.compat.as_deref(), version)
             .map_err(|e| Error::new("E_ARTIFACT_INVALID", e))?;
-        crate::project::validate_component(&backend, version, author)?;
+        crate::project::validate_component(
+            &backend,
+            version,
+            author,
+            config.package.pishoo_version.as_deref(),
+        )?;
     }
     let parent = output
         .parent()

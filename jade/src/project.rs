@@ -577,7 +577,7 @@ async fn forward_cargo_stderr(mut stderr: tokio::process::ChildStderr) -> Result
 
 async fn cargo_build(root: &Path, path: &Path) -> Result<PathBuf> {
     let manifest = local_path(root, &path.join("Cargo.toml"))?;
-    eprintln!("  Building  Rust HTTP API (wasm32-wasip2)");
+    eprintln!("  Building  Rust Lib (wasm32-wasip2)");
     let mut command = tokio::process::Command::new("cargo");
     command
         .args([
@@ -645,7 +645,7 @@ async fn cargo_build(root: &Path, path: &Path) -> Result<PathBuf> {
     if !has_sdk || cdylibs != 1 {
         return Err(Error::new(
             "E_CONFIG_INVALID",
-            "Rust backend requires one cdylib and WASI HTTP bindings",
+            "Rust backend requires one cdylib and WASI bindings",
         )
         .hint("Start with jade create PATH --template api, or provide a prebuilt Component"));
     }
@@ -810,8 +810,13 @@ fn openapi(routes: &Value, package: &Package) -> Result<Vec<u8>> {
         .map_err(|e|Error::new("E_ARTIFACT_INVALID",e))
 }
 
-/// Validate structure and the host's HTTP entry point without executing guest code.
-pub(crate) fn validate_component(bytes: &[u8], version: &str, author: &str) -> Result<()> {
+/// Validate structure and each declared host entry point without executing guest code.
+pub(crate) fn validate_component(
+    bytes: &[u8],
+    version: &str,
+    author: &str,
+    requirement: Option<&str>,
+) -> Result<()> {
     let invalid = |message: &str| Error::new("E_ARTIFACT_INVALID", message);
     if bytes.get(..8) != Some(b"\0asm\x0d\0\x01\0") {
         return Err(invalid("Backend must be a WASM Component"));
@@ -936,28 +941,62 @@ pub(crate) fn validate_component(bytes: &[u8], version: &str, author: &str) -> R
     };
     let world = &resolve.worlds[world];
     let mut handler = None;
-    for item in world.exports.values() {
-        if let wit_parser::WorldItem::Interface { id, .. } = item {
-            let interface = &resolve.interfaces[*id];
-            if interface.name.as_deref() == Some("incoming-handler") && wasi_http(&resolve, *id) {
-                handler = Some(interface);
+    let mut worker = false;
+    for (key, item) in &world.exports {
+        let name = resolve.name_world_key(key);
+        let (base, version) = name.split_once('@').unwrap_or((&name, ""));
+        if !matches!(base, "wasi:http/incoming-handler" | "pishoo:worker/service") {
+            continue;
+        }
+        let wit_parser::WorldItem::Interface { id, .. } = item else {
+            return Err(invalid("Expected an exported interface"));
+        };
+        let interface = &resolve.interfaces[*id];
+        if base == "wasi:http/incoming-handler" {
+            if handler.is_some()
+                || !wasi_http(&resolve, *id)
+                || jade_waz::version::release(version).is_none_or(|v| v.patch > 12)
+            {
+                return Err(invalid("Unsupported or ambiguous HTTP handler"));
             }
+            handler = Some(interface);
+        } else {
+            if worker || version != "1.0.0" || !worker_signature(&resolve, interface) {
+                return Err(invalid("Invalid or ambiguous pishoo:worker/service@1.0.0"));
+            }
+            worker = true;
         }
     }
-    let handler =
-        handler.ok_or_else(|| invalid("Backend must export wasi:http/incoming-handler@0.2.x"))?;
-    let handle = handler
-        .functions
-        .get("handle")
-        .ok_or_else(|| invalid("Missing HTTP handle function"))?;
-    if handler.functions.len() != 1
-        || handle.kind != wit_parser::FunctionKind::Freestanding
-        || handle.result.is_some()
-        || handle.params.len() != 2
-        || !http_resource(&resolve, handle.params[0].1, "incoming-request")
-        || !http_resource(&resolve, handle.params[1].1, "response-outparam")
-    {
-        return Err(invalid("HTTP handler has an incompatible signature"));
+    if worker {
+        // Reserved for isolated builds until a release is assigned.
+        let first = jade_waz::version::release("99.0.0").unwrap();
+        if !requirement.is_some_and(|raw| jade_waz::version::excludes_older_hosts(raw, &first)) {
+            return Err(invalid(
+                "Worker requires an explicit compatible package.pishoo floor",
+            ));
+        }
+        if handler.is_none() && !paths.is_empty() {
+            return Err(invalid("Worker-only backend requires empty paths"));
+        }
+    } else if handler.is_none() {
+        return Err(invalid(
+            "Backend must export wasi:http/incoming-handler@0.2.x or pishoo:worker/service@1.0.0",
+        ));
+    }
+    if let Some(handler) = handler {
+        let handle = handler
+            .functions
+            .get("handle")
+            .ok_or_else(|| invalid("Missing HTTP handle function"))?;
+        if handler.functions.len() != 1
+            || handle.kind != wit_parser::FunctionKind::Freestanding
+            || handle.result.is_some()
+            || handle.params.len() != 2
+            || !http_resource(&resolve, handle.params[0].1, "incoming-request")
+            || !http_resource(&resolve, handle.params[1].1, "response-outparam")
+        {
+            return Err(invalid("HTTP handler has an incompatible signature"));
+        }
     }
     for item in world.imports.values() {
         let wit_parser::WorldItem::Interface { id, .. } = item else {
@@ -1030,6 +1069,39 @@ pub(crate) fn validate_component(bytes: &[u8], version: &str, author: &str) -> R
         }
     }
     Ok(())
+}
+
+fn worker_signature(resolve: &wit_parser::Resolve, service: &wit_parser::Interface) -> bool {
+    use wit_parser::{FunctionKind, Handle, Type, TypeDefKind as Kind, TypeOwner};
+    let Some(run) = service.functions.get("run") else {
+        return false;
+    };
+    if service.functions.len() != 1
+        || run.kind != FunctionKind::Freestanding
+        || run.params.len() != 1
+    {
+        return false;
+    }
+    let Some(Type::Id(result)) = run.result else {
+        return false;
+    };
+    if !matches!(&resolve.types[result].kind,Kind::Result(r) if r.ok.is_none() && r.err==Some(Type::String))
+    {
+        return false;
+    }
+    let Type::Id(arg) = run.params[0].1 else {
+        return false;
+    };
+    let Kind::Handle(Handle::Borrow(mut resource)) = resolve.types[arg].kind else {
+        return false;
+    };
+    while let Kind::Type(Type::Id(alias)) = resolve.types[resource].kind {
+        resource = alias;
+    }
+    let ty = &resolve.types[resource];
+    matches!(ty.kind, Kind::Resource)
+        && ty.name.as_deref() == Some("pollable")
+        && matches!(ty.owner,TypeOwner::Interface(owner) if resolve.id_of(owner).as_deref()==Some("wasi:io/poll@0.2.12"))
 }
 
 fn wasi_http(resolve: &wit_parser::Resolve, interface: wit_parser::InterfaceId) -> bool {

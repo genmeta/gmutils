@@ -1,0 +1,18 @@
+[package]
+name = "resident-counter"
+version = "VERSION"
+edition = "2024"
+
+[lib]
+path = "counter.rs"
+crate-type = ["cdylib"]
+
+[features]
+default = FEATURES
+worker = ["pishoo-sdk/worker"]
+http = []
+
+[dependencies]
+wasip2 = "=1.0.4"
+pishoo-sdk = { path = "../../pishoo/target/sdk-dist/pishoo-sdk-0.2.1/sdk" }
+serde_json = "1"

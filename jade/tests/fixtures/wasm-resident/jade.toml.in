@@ -1,0 +1,13 @@
+[package]
+name = "counter"
+version = "VERSION"
+author = "alice.dhttp.net"
+pishoo = ">=99.0.0"
+compat = ">=1.0.0, <4"
+title = "Resident Counter"
+description = "Count committed ticks within this identity."
+license = "MIT"
+release-notes = "Exercise the resident worker lifecycle."
+
+[docs]
+manual = "docs/manual.md"

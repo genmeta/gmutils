@@ -198,7 +198,7 @@ fn standard_http_paths_follow_declarations_and_reserve_native_services() {
     ] {
         let document=serde_json::to_vec(&json!({"openapi":"3.1.0","info":{"title":"Python","version":"0.1.0"},"paths":{path:{"post":{"operationId":"execute","summary":"Execute","responses":{"200":{"description":"ok"}}}}}})).unwrap();
         let bytes = crate::pack::embedded_openapi(backend.to_vec(), Some(&document)).unwrap();
-        let result = validate_component(&bytes, "0.1.0", "dev.genmeta.tech.dhttp.net");
+        let result = validate_component(&bytes, "0.1.0", "dev.genmeta.tech.dhttp.net", None);
         assert_eq!(result.is_ok(), accepted, "{path}: {result:?}");
     }
 }
@@ -214,7 +214,7 @@ fn accepts_verified_service_context_from_a_real_component() {
     }))
     .unwrap();
     let bytes = crate::pack::embedded_openapi(component, Some(&document)).unwrap();
-    validate_component(&bytes, "0.3.4", "dev.genmeta.tech.dhttp.net").unwrap();
+    validate_component(&bytes, "0.3.4", "dev.genmeta.tech.dhttp.net", None).unwrap();
 }
 
 #[test]
@@ -247,7 +247,42 @@ fn overlapping_paths_require_a_strictly_more_specific_template() {
         }))
         .unwrap();
         let bytes = crate::pack::embedded_openapi(backend.to_vec(), Some(&document)).unwrap();
-        let result = validate_component(&bytes, "0.1.0", "dev.genmeta.tech.dhttp.net");
+        let result = validate_component(&bytes, "0.1.0", "dev.genmeta.tech.dhttp.net", None);
         assert_eq!(result.is_ok(), accepted, "{first} and {second}: {result:?}");
+    }
+}
+
+#[test]
+#[ignore = "packaged integration/wasm-resident fixtures"]
+fn resident_contract() {
+    let root = std::path::PathBuf::from(std::env::var_os("RESIDENT_WAZ").unwrap());
+    for v in ["1.0.0", "3.0.0", "1.1.0"] {
+        let bytes = std::fs::read(root.join(format!("counter-{v}.waz"))).unwrap();
+        let files = jade_waz::archive::read_v2(&bytes).unwrap();
+        let wasm = &files["wasm/counter.wasm"];
+        let check = |bytes: &[u8], floor: Option<&str>| {
+            validate_component(bytes, v, "alice.dhttp.net", floor)
+        };
+        check(wasm, Some(">=99.0.0")).unwrap();
+        for floor in [None, Some(">=0.9.5"), Some(">=98.0.0")] {
+            assert_eq!(check(wasm, floor).is_ok(), v == "1.1.0");
+        }
+        for name in [
+            "pishoo:worker/service@1.0.0",
+            "wasi:http/incoming-handler@0.2.12",
+            "wasi:io/poll@0.2.12",
+        ] {
+            let mut bad = wasm.clone();
+            for (i, _) in wasm
+                .windows(name.len())
+                .enumerate()
+                .filter(|(_, b)| *b == name.as_bytes())
+            {
+                bad[i + name.find('@').unwrap() + 1] = b'9';
+            }
+            if bad != *wasm {
+                assert!(check(&bad, Some(">=99.0.0")).is_err(), "{name}");
+            }
+        }
     }
 }
