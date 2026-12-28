@@ -119,9 +119,10 @@ duplicates after normalization are invalid. An empty list blocks ordinary
 outbound traffic. Omitting the table preserves legacy DHttp addressing.
 
 In `jade.toml`, use `pishoo` in the existing `[package]` table and only
-`domains` in `[network]`. Jade can read an existing unsigned WAZ for
-development deployment. Building and publishing packages with this table
-remain disabled pending the reader and Registry rollout.
+`domains` in `[network]`. Jade 0.1.6 writes the canonical targets during
+build and deploy. Publication checks the original archive before signing or
+uploading it. Registry 0.1.9 accepts valid declarations in single and batch
+publications. See the [developer guide in Chinese](NETWORK.zh-CN.md).
 
 ## Manuals
 

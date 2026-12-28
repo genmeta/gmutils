@@ -4,26 +4,8 @@ pub(crate) use jade_waz::archive::{
     waz_payload, write_v2 as waz_write,
 };
 
-// Reader compatibility is fixed by the host contract. Distribution of the
-// shared reader and Registry rollout are separate prerequisites for writing.
+// Shared by project templates and validation of the exact release bytes.
 pub(crate) const FIRST_NETWORK_HOST: &str = "0.9.5";
-
-#[cfg(not(test))]
-pub(crate) fn network_writes_enabled() -> bool {
-    false
-}
-
-#[cfg(test)]
-pub(crate) use tests::{CANDIDATE, network_writes_enabled};
-
-pub(crate) fn require_writer(explicit: bool) -> Result<(), &'static str> {
-    if explicit && !network_writes_enabled() {
-        return Err(
-            "Building and publishing WAZ with [network] is disabled pending reader and Registry rollout",
-        );
-    }
-    Ok(())
-}
 
 /// Validate the original manifest separately from component loading and signing.
 pub(crate) fn read_manifest(

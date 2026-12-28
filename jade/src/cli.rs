@@ -213,11 +213,9 @@ fn create(path: PathBuf, name: Option<String>, template: Template) -> Result<Val
         Template::Api => {}
     }
     if matches!(template, Template::Api | Template::Fullstack) {
-        if crate::archive::network_writes_enabled() {
-            let first = crate::archive::FIRST_NETWORK_HOST;
-            config["package"]["pishoo"] = format!(">={first}").into();
-            config["network"] = json!({"domains":[]});
-        }
+        let first = crate::archive::FIRST_NETWORK_HOST;
+        config["package"]["pishoo"] = format!(">={first}").into();
+        config["network"] = json!({"domains":[]});
         fs::create_dir_all(root.join("wasm/src"))?;
         fs::write(
             root.join("wasm/Cargo.toml"),
@@ -234,7 +232,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-pishoo-sdk = "=0.2.0"
+pishoo-sdk = "=0.2.1"
 wasip2 = "=1.0.4"
 serde_json = "1"
 "#
@@ -277,6 +275,7 @@ serde_json = "1"
     }
     if matches!(template, Template::Api | Template::Fullstack) {
         readme.push_str("API: `wasm/src/lib.rs`. Requires Rust with `wasm32-wasip2` installed. Keep `ROUTES` in sync with the handlers.\n\n");
+        readme.push_str("The backend starts with no ordinary HTTP or HTTPS destinations. Edit `domains` under `[network]` in `jade.toml` and redeploy. A bare domain enables public HTTPS on port 443. Use an exact origin for HTTP, IP addresses or other ports. See the [network guide](https://github.com/genmeta/gmutils/blob/v0.9.6/jade/NETWORK.zh-CN.md).\n\n");
     }
     readme.push_str(r#"## Deploy
 

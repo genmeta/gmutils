@@ -164,9 +164,21 @@ pub(super) fn success(command: &str, machine: bool, verbose: bool, result: Value
                 )?;
             }
             if result["addressing"]["mode"] == "explicit" {
+                let domains = &result["addressing"]["domains"];
+                if domains.as_array().is_some_and(Vec::is_empty) {
+                    writeln!(
+                        stdout,
+                        "Addressing:     No ordinary HTTP/HTTPS destinations declared."
+                    )?;
+                } else {
+                    writeln!(
+                        stdout,
+                        "Addressing:     Allowed HTTP/HTTPS destinations: {domains}"
+                    )?;
+                }
                 writeln!(
                     stdout,
-                    "Addressing:     Ordinary requests use public HTTPS on port 443 and must match this Lib’s declared domains. Check handwritten WASI bindings, older dependencies and dynamically built URLs for DHttp short names."
+                    "                Use ~ or a full DHttp name for DHttp requests."
                 )?;
             }
             let file = path(&result["file"]);

@@ -1,6 +1,32 @@
 use super::*;
 
 #[tokio::test]
+async fn deployment_preserves_declared_origins_in_both_input_forms() {
+    let root = tempfile::tempdir().unwrap();
+    let source = "[package]\nname='probe'\nauthor='dev.alex.chen'\nversion='1.0.0'\ndescription='Probe'\nlicense='MIT'\npishoo='>=0.9.5'\n[network]\ndomains=['https://API.EXAMPLE:443','http://127.0.0.1:8080']\n";
+    std::fs::write(root.path().join("jade.toml"), source).unwrap();
+    let doc = serde_json::to_vec(&json!({
+        "openapi":"3.1.0","info":{"title":"Probe","version":"1.0.0"},
+        "paths":{"/probe":{"get":{"operationId":"probe","summary":"Probe","responses":{"200":{"description":"OK"}}}}}
+    })).unwrap();
+    let component = crate::pack::embedded_openapi(
+        include_bytes!("../fixtures/upload-handler.wasm").to_vec(),
+        Some(&doc),
+    )
+    .unwrap();
+    std::fs::write(root.path().join("lib.wasm"), component).unwrap();
+    let (report, bytes) = snapshot(root.path().into()).await.unwrap();
+    assert_eq!(
+        report["addressing"],
+        json!({"mode":"explicit","version":1,"domains":["api.example","http://127.0.0.1:8080"]})
+    );
+    let path = root.path().join("build/probe-1.0.0.waz");
+    let (from_file, saved) = snapshot(path).await.unwrap();
+    assert_eq!(saved, bytes);
+    assert_eq!(from_file["package_sha256"], package::digest(&bytes));
+}
+
+#[tokio::test]
 async fn deploy_builds_once_and_can_retry_the_original_waz() {
     let root = tempfile::tempdir().unwrap();
     std::fs::write(root.path().join("jade.toml"), "[package]\nname='demo/hello'\nauthor='dev.alex.chen'\nversion='1.0.0'\ndescription='Demo'\nlicense='MIT'\n").unwrap();

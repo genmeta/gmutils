@@ -2,7 +2,7 @@
   <img src="https://media.dhttp.net/img/gmutils/gmutils.svg" width="900" alt="GMUTILS command-line tool family: identity, access, curl, nslookup, doctor, proxy, and discover">
 </p>
 <p align="center">
-  <a href="https://github.com/genmeta/gmutils/releases"><img src="https://img.shields.io/badge/version-0.9.5--dev-1f6feb?style=flat-square" alt="Version 0.9.5 in development"></a>
+  <a href="https://github.com/genmeta/gmutils/releases"><img src="https://img.shields.io/badge/version-0.9.6-1f6feb?style=flat-square" alt="Version 0.9.6"></a>
   <a href="https://doc.rust-lang.org/edition-guide/rust-2024/"><img src="https://img.shields.io/badge/Rust-2024-dea584?style=flat-square&amp;logo=rust&amp;logoColor=black" alt="Rust 2024 edition"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-00a51a?style=flat-square&amp;logo=apache&amp;logoColor=white" alt="Apache-2.0 license"></a>
   <a href="#install"><img src="https://img.shields.io/badge/Cargo-supported-dea584?style=flat-square&amp;logo=rust&amp;logoColor=black" alt="Cargo package supported"></a>
@@ -186,6 +186,8 @@ request/response output is independent of debug logging.
 
 ## Build and publish a package
 
+[中文教程 · 用 Jade 创建、部署和发布可访问 HTTP 服务的应用](jade/NETWORK.zh-CN.md)
+
 `jade build PATH` reads `jade.toml`, runs native frontend or Rust API builds when
 needed, and writes an unsigned package locally. Static resources and prebuilt
 Components use the same command. A running Pishoo service is not required.
@@ -255,7 +257,7 @@ request has a 30-second timeout, configurable with `--timeout`.
 
 ## Release dependencies and development builds
 
-The 0.9.5 suite includes genmeta 0.9.5 and Jade 0.1.5. DEB and Homebrew
+The 0.9.6 suite includes genmeta 0.9.6 and Jade 0.1.6. DEB and Homebrew
 ship both tools. RPM ships genmeta. `Cargo.lock` records the resolved versions. Publication order and lockfile preparation are
 listed in [RELEASING.md](RELEASING.md). Run Cargo outside directories containing
 ancestor path patches when preparing the release lockfile.
