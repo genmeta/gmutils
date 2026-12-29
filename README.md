@@ -27,7 +27,7 @@ Available commands:
 | `genmeta curl` | Send DHttp requests with a curl-like interface. |
 | `genmeta listen` | Query or change internal/external/all listening; off stops an identity. |
 | `genmeta mount` / `genmeta unmount` | List, configure or remove HTTP mounts on a running identity. |
-| `genmeta proxy` | Run a local forward proxy that forwards HTTP requests to DHttp endpoints. |
+| `genmeta proxy` | Forward HTTP requests and HTTP/1.1 WebSocket upgrades to DHttp endpoints. |
 | `genmeta nslookup` | Resolve DDns names and discover reachable DHttp addresses. |
 | `genmeta discover` | Discover nearby DHttp endpoints over mDNS. |
 | `genmeta doctor` | Diagnose NAT and network connectivity. |
@@ -276,6 +276,33 @@ identity is used. The proxy also renews its loaded identity's staple in the
 background, halfway through its remaining validity and at least once per day.
 Failed renewals retry after one minute; successful renewals update subsequent
 requests, including requests on existing HTTP keep-alive connections.
+
+## WebSocket forwarding
+
+Run `genmeta proxy --listen 127.0.0.1:16080` and send an HTTP/1.1 WebSocket
+upgrade with an absolute request target such as
+`GET http://alice.smith.dhttp.net/chat?room=1 HTTP/1.1`. The proxy uses the
+same identity and name resolution as ordinary HTTP requests. The DHttp service
+must accept HTTP/3 extended CONNECT with `:protocol = websocket`.
+
+The proxy returns `101 Switching Protocols` after the upstream accepts the
+handshake, then relays WebSocket frames in both directions. For a public
+`wss://` endpoint, terminate TLS at the gateway and pass the decrypted upgrade
+with the absolute DHttp target to the proxy. Direct HTTP CONNECT requests to
+DHttp names still return 502.
+
+The handshake has a 30-second deadline. When one direction closes normally,
+the proxy gives the other up to 5 seconds to finish, including a WebSocket
+Close reply. This deadline does not apply while both directions remain open.
+
+To exercise the full handshake, rejection, Ping/Pong, large binary frames
+and independent stream closure over loopback, use
+OpenSSL 3 and allow local TCP and UDP sockets. The test generates temporary
+credentials and runs with its own DNS resolver.
+
+```sh
+cargo test --locked -p genmeta --test proxy_websocket -- --ignored
+```
 
 ## Package management
 

@@ -1,6 +1,8 @@
 FROM fedora:40
 
 ARG XTASK_RELEASE_TARGET
+# Match the host toolchain in release.yml for asn1-rs 0.7.2.
+ARG XTASK_RELEASE_NIGHTLY=nightly-2026-12-28
 ENV CARGO_HOME=/opt/cargo \
     RUSTUP_HOME=/opt/rustup \
     PATH=/opt/cargo/bin:/usr/local/zig:$PATH
@@ -15,7 +17,7 @@ RUN set -eux; \
 
 RUN set -eux; \
     curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | \
-        sh -s -- --default-toolchain nightly --profile minimal -y; \
+        sh -s -- --default-toolchain "$XTASK_RELEASE_NIGHTLY" --profile minimal -y; \
     rustup target add "$XTASK_RELEASE_TARGET"; \
     wget -q https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz; \
     tar -xf zig-x86_64-linux-0.16.0.tar.xz; \

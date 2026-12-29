@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- Bridge HTTP/1.1 WebSocket upgrades for DHttp names to HTTP/3 extended CONNECT in `genmeta proxy`. Preserve the selected subprotocol, negotiated extensions and upstream handshake errors.
+
 ## [0.9.6] - 2026-12-28
 
 - Bundle Jade 0.1.6. Build, deploy, sign and publish WAZ v2 packages with exact HTTP and HTTPS destinations. Existing projects without a declaration retain legacy addressing.

@@ -178,6 +178,7 @@ async fn handle_request(
     req: hyper::Request<hyper::body::Incoming>,
     client: &Option<dhttp::Endpoint>,
     router: &route::Router,
+    permit: Arc<tokio::sync::OwnedSemaphorePermit>,
 ) -> Result<hyper::Response<BoxBody>, hyper::Error> {
     let route = router.classify(&req);
     tracing::info!(method = %req.method(), uri = %req.uri(), route = ?route, "proxy request");
@@ -199,8 +200,15 @@ async fn handle_request(
                         .expect("valid static response"));
                 }
             }
-            match h3_forward::forward_h3(req, client).await {
-                Ok(resp) => Ok(resp.map(box_body)),
+            let result = if websocket::is_upgrade_request(&req) {
+                websocket::forward(req, client, permit).await
+            } else {
+                h3_forward::forward_h3(req, client)
+                    .await
+                    .map(|resp| resp.map(box_body))
+            };
+            match result {
+                Ok(resp) => Ok(resp),
                 Err(e) => {
                     tracing::error!(error = %Report::from_error(&e), "h3 forward failed");
                     Ok(hyper::Response::builder()
@@ -422,7 +430,8 @@ async fn accept_loop(
         // header_read_timeout closes idle keep-alive connections (120s).
         tokio::spawn(
             async move {
-                let _permit = permit;
+                // An upgraded WebSocket outlives the HTTP/1 connection driver.
+                let permit = Arc::new(permit);
                 let io = hyper_util::rt::TokioIo::new(stream);
                 if let Err(e) = hyper::server::conn::http1::Builder::new()
                     .timer(hyper_util::rt::TokioTimer::new())
@@ -435,7 +444,8 @@ async fn accept_loop(
                             // Snapshot each request so keep-alive connections see renewed staples.
                             let client = client.borrow().clone();
                             let router = router.clone();
-                            async move { handle_request(req, &client, &router).await }
+                            let permit = permit.clone();
+                            async move { handle_request(req, &client, &router, permit).await }
                         }),
                     )
                     .with_upgrades()
@@ -454,6 +464,7 @@ pub mod h3_forward;
 mod ocsp;
 pub mod route;
 pub mod tunnel;
+mod websocket;
 
 #[cfg(test)]
 #[path = "../tests/unit/lib.rs"]

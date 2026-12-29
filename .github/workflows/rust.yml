@@ -8,6 +8,8 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # nightly-2026-12-29 rejects asn1-rs 0.7.2 in Oid::iter (E0308).
+  CI_NIGHTLY: nightly-2026-12-28
 
 jobs:
   jade-acceptance:
@@ -46,34 +48,34 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install latest rust nightly toolchain and rustfmt
+      - name: Install pinned Rust nightly toolchain and rustfmt
         uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
-          toolchain: nightly
+          toolchain: ${{ env.CI_NIGHTLY }}
           components: rustfmt
       - name: Run rustfmt
-        run: cargo +nightly fmt --all -- --check
+        run: cargo fmt --all -- --check
   clippy:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install latest rust nightly toolchain with clippy
+      - name: Install pinned Rust nightly toolchain with clippy
         uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
-          toolchain: nightly
+          toolchain: ${{ env.CI_NIGHTLY }}
           components: clippy
       - name: Run clippy
-        run: cargo +nightly clippy --workspace --locked --all-targets --all-features -- -Dwarnings
+        run: cargo clippy --workspace --locked --all-targets --all-features -- -Dwarnings
   doc:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install latest rust nightly toolchain
+      - name: Install pinned Rust nightly toolchain
         uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
-          toolchain: nightly
+          toolchain: ${{ env.CI_NIGHTLY }}
       - name: Run doc
-        run: RUSTDOCFLAGS="-D warnings" cargo +nightly doc --workspace --locked --no-deps
+        run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --locked --no-deps
 
   msrv:
     strategy:

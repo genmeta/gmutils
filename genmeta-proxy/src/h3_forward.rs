@@ -19,7 +19,7 @@ const HOP_BY_HOP_HEADERS: &[header::HeaderName] = &[
 ///
 /// - Changes the URI scheme from `http` to `https` (HTTP/3 mandates TLS).
 /// - Strips hop-by-hop headers that are illegal in HTTP/3.
-fn rewrite_request_for_h3(mut req: Request<Incoming>) -> Request<Incoming> {
+fn rewrite_request_for_h3<B>(mut req: Request<B>) -> Request<B> {
     // Rewrite URI scheme: http → https
     let uri = req.uri().clone();
     let mut parts = uri.into_parts();
@@ -36,7 +36,31 @@ fn rewrite_request_for_h3(mut req: Request<Incoming>) -> Request<Incoming> {
     headers.remove("proxy-connection");
     headers.remove("keep-alive");
 
+    *req.version_mut() = http::Version::HTTP_3;
     req
+}
+
+pub(super) type Exchange = (
+    dhttp::BoxFuture<()>,
+    dhttp::BoxFuture<Response<dhttp::Body>>,
+);
+
+/// Prepare both directions without coupling their lifetimes. HTTP and upgraded
+/// WebSockets have different rules for when the upload may be cancelled.
+pub(super) async fn exchange<B>(
+    req: Request<B>,
+    client: &Option<dhttp::Endpoint>,
+) -> Result<Exchange, Error>
+where
+    B: hyper::body::Body<Data = bytes::Bytes> + Send + 'static,
+    B::Error: Into<dhttp::BoxError>,
+{
+    let request = rewrite_request_for_h3(req);
+    let endpoint = client.clone().unwrap_or_else(dhttp::Endpoint::anonymous);
+    endpoint
+        .exchange(request)
+        .await
+        .whatever_context("failed to open DHTTP request")
 }
 
 /// Forward a request while polling the upstream response concurrently with upload.
@@ -44,14 +68,7 @@ pub async fn forward_h3(
     req: Request<Incoming>,
     client: &Option<dhttp::Endpoint>,
 ) -> Result<Response<ForwardBody>, Error> {
-    let req = rewrite_request_for_h3(req);
-    let mut request = req;
-    *request.version_mut() = http::Version::HTTP_3;
-    let endpoint = client.clone().unwrap_or_else(dhttp::Endpoint::anonymous);
-    let (upload, response) = endpoint
-        .exchange(request)
-        .await
-        .whatever_context::<_, Error>("failed to open DHTTP request")?;
+    let (upload, response) = exchange(req, client).await?;
     let mut upload = tokio::spawn(async move {
         upload
             .await

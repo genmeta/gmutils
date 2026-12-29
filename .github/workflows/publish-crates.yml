@@ -17,6 +17,8 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # nightly-2026-12-29 rejects asn1-rs 0.7.2 in Oid::iter (E0308).
+  CI_NIGHTLY: nightly-2026-12-28
 
 jobs:
   release:
@@ -53,7 +55,7 @@ jobs:
       - name: Install Rust nightly toolchain
         uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
-          toolchain: nightly
+          toolchain: ${{ env.CI_NIGHTLY }}
           components: rustfmt, clippy
 
       - name: Check formatting

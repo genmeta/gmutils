@@ -42,7 +42,7 @@ genmeta --version
 | `genmeta mount` / `genmeta unmount` | 查询、添加、更新或删除 HTTP 挂载规则 | 对应身份的 Pishoo 已运行并启用 |
 | `genmeta access` | 管理 API 的允许、拒绝、审批策略 | 对应身份的 Pishoo 已运行并启用 |
 | `genmeta curl` | 发送 DHTTP/3 请求，上传、下载、调试接口 | 目标 DHTTP 服务可达；可使用身份或匿名访问 |
-| `genmeta proxy` | 启动本地 HTTP 正向代理，将 DHTTP 域名请求转为 DHTTP/3 | 本机可连接目标；不依赖本机 Pishoo |
+| `genmeta proxy` | 启动本地正向代理，将 HTTP 请求和 WebSocket 升级请求转发到 DHTTP/3 | 本机可连接目标，无需在本机运行 Pishoo |
 | `genmeta nslookup` | 通过 mDNS、H3 或系统 DNS 查询地址 | 对应解析源可用 |
 | `genmeta discover` | 持续发现局域网中的 DHTTP 服务 | 局域网支持 mDNS |
 | `genmeta doctor net` | 检测 NAT、接口和公网地址映射 | 网络允许进行探测 |
@@ -293,7 +293,7 @@ genmeta curl --anonymous -v https://alice.smith.dhttp.net/
 
 ## 本地正向代理：proxy
 
-用途：为普通 HTTP 代理客户端提供入口，将 `.dhttp.net` 或尾部 `~` 域名的 HTTP 请求转为 DHTTP/3；其他 HTTP 请求正常转发，其他域名的 CONNECT 使用 TCP 隧道。
+代理将发往 `.dhttp.net` 或以 `~` 结尾的名字的 HTTP 请求和 WebSocket 升级请求转为 DHTTP/3。其他域名的 HTTP 请求正常转发，CONNECT 使用 TCP 隧道。
 
 ```sh
 genmeta proxy [选项]
@@ -316,7 +316,22 @@ genmeta proxy --id alice.smith --listen 127.0.0.1:16080
 curl --proxy http://127.0.0.1:16080 http://alice.smith.dhttp.net/
 ```
 
-访问 DHTTP 目标时，代理客户端使用 `http://` URL；对 DHTTP 域名的 HTTPS CONNECT 当前返回 502。代理负责将 HTTP 请求转换为 DHTTP/3。
+**WebSocket 中转**无需开启额外选项。客户端或网关应向代理发送带完整目标 URL 的 HTTP/1.1 升级请求，例如下面的握手。实际请求应为每次连接生成新的 `Sec-WebSocket-Key`。
+
+```http
+GET http://alice.smith.dhttp.net/chat?room=1 HTTP/1.1
+Host: alice.smith.dhttp.net
+Connection: Upgrade
+Upgrade: websocket
+Sec-WebSocket-Version: 13
+Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==
+```
+
+代理沿用普通 HTTP 请求的身份和解析配置，向目标发起带 `:protocol = websocket` 的 HTTP/3 扩展 CONNECT。目标接受后，代理向客户端返回 `101 Switching Protocols`，并双向转发 WebSocket 帧。目标拒绝握手时，客户端会收到上游的 HTTP 错误响应。
+
+握手超时为 30 秒。任一方向正常结束后，另一方向最多有 5 秒发送剩余数据和关闭回帧。双向连接保持打开时，代理不因空闲触发这两个超时。
+
+浏览器或微信小程序通过 `wss://` 接入时，云端网关需要先终止 TLS，再按上面的格式把升级请求发给代理。只发送路径和 `Host` 头无法触发 DHTTP 路由。客户端直接对 DHTTP 域名发起的 HTTPS CONNECT 仍返回 502。
 
 `--dns` 默认 `mdns,h3`，`--interface` 当前仅支持 `'*'`；两项在 release 帮助中隐藏。
 

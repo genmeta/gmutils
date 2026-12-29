@@ -18,6 +18,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # nightly-2026-12-29 rejects asn1-rs 0.7.2 in Oid::iter (E0308).
+  CI_NIGHTLY: nightly-2026-12-28
   XTASK_RELEASE_S3_ENDPOINT_URL: ${{ vars.XTASK_RELEASE_S3_ENDPOINT_URL }}
   DHTTP_ROOT_CA_PEM: ${{ secrets.DHTTP_ROOT_CA_PEM }}
   DHTTP_BOOTSTRAP_URL: ${{ vars.DHTTP_BOOTSTRAP_URL }}
@@ -141,8 +143,8 @@ jobs:
 
       - name: Install Rust
         run: |
-          rustup toolchain install nightly --profile minimal
-          rustup default nightly
+          rustup toolchain install "$CI_NIGHTLY" --profile minimal
+          rustup default "$CI_NIGHTLY"
 
       - name: Cache cargo downloads
         uses: actions/cache@v5
@@ -332,8 +334,8 @@ jobs:
 
       - name: Install Rust
         run: |
-          rustup toolchain install nightly --profile minimal
-          rustup default nightly
+          rustup toolchain install "$CI_NIGHTLY" --profile minimal
+          rustup default "$CI_NIGHTLY"
 
       - name: Cache cargo downloads
         uses: actions/cache@v5
@@ -476,8 +478,8 @@ jobs:
 
       - name: Install Rust
         run: |
-          rustup toolchain install nightly --profile minimal
-          rustup default nightly
+          rustup toolchain install "$CI_NIGHTLY" --profile minimal
+          rustup default "$CI_NIGHTLY"
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
 
       - name: Read Homebrew tap destination
