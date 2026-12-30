@@ -165,9 +165,8 @@ async fn build_files(
 
     validate_metadata(&manifest, config.backend.is_some())
         .map_err(|e| Error::new("E_CONFIG_INVALID", e))?;
-    if let Some(network) = &config.network {
-        manifest["network"] = json!(network);
-        manifest["network"]["version"] = 1.into();
+    if let Some(domains) = &config.network_domains {
+        manifest["network"] = json!({"version": 1, "domains": domains});
     }
     let name = &config.package.name;
     let version = &config.package.version;

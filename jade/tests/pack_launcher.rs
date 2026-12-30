@@ -11,19 +11,22 @@ use serde_json::{Value, json};
 #[path = "support/identity.rs"]
 mod test_identity;
 
-fn execute(root: &Path, home: &Path, bin: &Path) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_jade"))
-        .current_dir(root)
+fn build_command(root: &Path, home: &Path, bin: &Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_jade"));
+    cmd.current_dir(root)
         .env("DHTTP_HOME", home)
         .env("PATH", bin)
-        .env("JADE_NETWORK_ADDRESSING", "explicit")
         .env_remove("WASI_SDK_PATH")
         .env_remove("CC_wasm32_wasip2")
         .env_remove("AR_wasm32_wasip2")
-        .args(["--json", "build"])
-        .output()
-        .unwrap()
+        .args(["--json", "build"]);
+    cmd
 }
+
+fn execute(root: &Path, home: &Path, bin: &Path) -> Output {
+    build_command(root, home, bin).output().unwrap()
+}
+
 fn script(path: &Path, body: &str) {
     std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -243,17 +246,8 @@ fn malformed_build_scripts_and_ambiguous_lockfiles_report_configuration_errors()
     );
 }
 
-#[test]
-fn rust_source_embeds_existing_openapi_without_losing_schemas_or_failed_rebuilds() {
-    let directory = tempfile::tempdir().unwrap();
-    let root = directory.path().canonicalize().unwrap();
-    let home = root.join("home/.dhttp");
-    test_identity::create(&home);
-    let bin = root.join("bin");
-    std::fs::create_dir(&bin).unwrap();
-    std::fs::write(root.join("jade.toml"), toml::to_string(&json!({
-        "package":{"name":"hello","version":"1.0.0","author":"alice","description":"Test","license":"MIT"}
-    })).unwrap()).unwrap();
+fn rust_project(root: &Path) {
+    config(root);
     std::fs::write(
         root.join("Cargo.toml"),
         "[package]\nname='hello'\nversion='1.0.0'\n",
@@ -268,6 +262,10 @@ fn rust_source_embeds_existing_openapi_without_losing_schemas_or_failed_rebuilds
         .unwrap(),
     )
     .unwrap();
+}
+
+fn mock_rust_build(root: &Path, bin: &Path) -> Value {
+    rust_project(root);
     std::fs::write(
         root.join("artifact.json"),
         serde_json::to_vec(&json!({
@@ -283,12 +281,62 @@ fn rust_source_embeds_existing_openapi_without_losing_schemas_or_failed_rebuilds
     .unwrap();
     script(
         &bin.join("cargo"),
-        "case \"$1\" in metadata) /bin/cat metadata.json;; build) test \"$JADE_NETWORK_ADDRESSING\" = legacy || exit 98; /bin/cat artifact.json;; *) exit 99;; esac",
+        r#"case "$1" in
+    metadata) /bin/cat metadata.json;;
+    build) printf '%s\n' "$JADE_NETWORK_ADDRESSING" > mode; /bin/cat artifact.json;;
+    *) exit 99;;
+esac"#,
     );
-    let mut doc = json!({"openapi":"3.1.0","info":{"title":"Existing API","version":"1.0.0"},
+    let doc = json!({"openapi":"3.1.0","info":{"title":"Existing API","version":"1.0.0"},
         "paths":{"/upload":{"post":{"operationId":"upload","summary":"Upload",
             "responses":{"200":{"description":"Saved","content":{"application/json":{"schema":{"type":"object","properties":{"ok":{"type":"boolean"}}}}}}}}}}});
     std::fs::write(root.join("openapi.json"), serde_json::to_vec(&doc).unwrap()).unwrap();
+    doc
+}
+
+#[test]
+fn cargo_addressing_follows_the_manifest_across_rebuilds() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let bin = root.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    mock_rust_build(&root, &bin);
+    let path = root.join("jade.toml");
+    let base = std::fs::read_to_string(&path).unwrap();
+    for (network, inherited, expected) in [
+        ("", "explicit", "legacy"),
+        ("[network]\ndomains=[]", "legacy", "explicit"),
+        ("[network]\ndomains=['api.example']", "legacy", "explicit"),
+        ("", "explicit", "legacy"),
+    ] {
+        std::fs::write(&path, format!("{base}\npishoo='>=0.9.5'\n{network}\n")).unwrap();
+        let output = build_command(&root, &root.join("home"), &bin)
+            .env("JADE_NETWORK_ADDRESSING", inherited)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["result"]["addressing"]["mode"], expected);
+        assert_eq!(
+            std::fs::read_to_string(root.join("mode")).unwrap().trim(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn rust_source_embeds_existing_openapi_without_losing_schemas_or_failed_rebuilds() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let home = root.join("home/.dhttp");
+    test_identity::create(&home);
+    let bin = root.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let mut doc = mock_rust_build(&root, &bin);
     let built = execute(&root, &home, &bin);
     assert!(
         built.status.success(),
@@ -327,23 +375,7 @@ fn cargo_failure_hints_follow_diagnostics_without_losing_logs() {
     test_identity::create(&home);
     let bin = root.join("bin");
     std::fs::create_dir(&bin).unwrap();
-    std::fs::write(root.join("jade.toml"), toml::to_string(&json!({
-        "package":{"name":"hello","version":"1.0.0","author":"alice","description":"Test","license":"MIT"}
-    })).unwrap()).unwrap();
-    std::fs::write(
-        root.join("Cargo.toml"),
-        "[package]\nname='hello'\nversion='1.0.0'\n",
-    )
-    .unwrap();
-    std::fs::write(
-        root.join("metadata.json"),
-        serde_json::to_vec(&json!({"packages":[{
-            "manifest_path":root.join("Cargo.toml"), "id":"hello",
-            "dependencies":[{"name":"wasip2"}], "targets":[{"crate_types":["cdylib"]}]
-        }]}))
-        .unwrap(),
-    )
-    .unwrap();
+    rust_project(&root);
     script(
         &bin.join("cargo"),
         "case \"$1\" in metadata) /bin/cat metadata.json;; build) /bin/cat diagnostics.stderr >&2; /bin/cat diagnostics.stdout; exit 1;; *) exit 99;; esac",

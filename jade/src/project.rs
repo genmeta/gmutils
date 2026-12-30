@@ -1,6 +1,6 @@
 //! Jade configuration and native source builds. No per-project build scripts.
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::HashSet,
     path::{Path, PathBuf},
     process::Stdio,
 };
@@ -8,6 +8,10 @@ use std::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use toml::{
+    Spanned,
+    de::{DeTable, DeValue},
+};
 
 use crate::error::{Error, Result};
 
@@ -17,7 +21,9 @@ pub(crate) const BUILD_DIR: &str = "build";
 #[serde(deny_unknown_fields)]
 pub(crate) struct Manifest {
     pub package: Package,
-    pub(crate) network: Option<BTreeMap<String, Vec<String>>>,
+    // None preserves legacy addressing. An empty list explicitly denies ordinary HTTP.
+    #[serde(skip)]
+    pub(crate) network_domains: Option<Vec<String>>,
     #[serde(skip)]
     pub frontend: Option<PathBuf>,
     #[serde(skip)]
@@ -60,108 +66,71 @@ fn network_error(path: &Path, field: &str, reason: &str, hint: impl Into<String>
     .context(json!({"file": path, "field": field}))
 }
 
-// Only offer a corrected origin after validating it independently. Never
-// echo the supplied path, credentials, query, fragment or parser text.
-fn target_error(path: &Path, field: &str, value: &str) -> Error {
-    let invalid = || {
-        network_error(
-            path,
-            field,
-            "must be a DNS name or an ordinary HTTP origin",
-            "Declare a DNS name or an origin such as https://api.example.com without credentials, path, query or fragment.",
-        )
+fn with_location(mut error: Error, source: &str, offset: usize) -> Error {
+    let Some(prefix) = source.get(..offset) else {
+        return error;
     };
-    if value.contains(['@', '%', '?', '#', '\\']) {
-        return invalid();
-    }
-    if let Some((scheme, rest)) = value.split_once("://") {
-        if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+    let line = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
+    let last_line = prefix.rsplit_once('\n').map_or(prefix, |(_, line)| line);
+    let column = last_line.chars().count() + 1;
+    error
+        .message
+        .push_str(&format!(" (line {line}, column {column})"));
+    let context = error.context.get_or_insert_with(|| json!({}));
+    context["line"] = line.into();
+    context["column"] = column.into();
+    error
+}
+
+fn target_error(path: &Path, field: &str, value: &str, reason: &str) -> Error {
+    // Show only a separately validated origin, never the path or a credential.
+    if !value.contains(['@', '%', '?', '#', '\\'])
+        && let Some((scheme, rest)) = value.split_once("://")
+        && let Some((authority, _)) = rest.split_once('/')
+    {
+        let origin = format!("{scheme}://{authority}");
+        if jade_waz::archive::network_target(&origin).is_ok() {
             return network_error(
                 path,
                 field,
-                "has an invalid scheme",
-                "Use http:// or https:// for an ordinary HTTP origin.",
+                "must contain an origin without a path",
+                format!("Declare {origin} and put the path in the request URL."),
             );
         }
-        if let Some((authority, _)) = rest.split_once('/') {
-            let origin = format!("{scheme}://{authority}");
-            if jade_waz::archive::network_target(&origin).is_ok() {
-                return network_error(
-                    path,
-                    field,
-                    "must contain an origin without a path",
-                    format!("Declare {origin} and put the path in the request URL."),
-                );
-            }
-        } else if let Some((host, _)) = rest.rsplit_once(':')
-            && jade_waz::archive::network_target(&format!("{scheme}://{host}")).is_ok()
-        {
-            return network_error(
-                path,
-                field,
-                "has an invalid port",
-                "Use a decimal port from 1 to 65535, for example http://127.0.0.1:8080.",
-            );
-        }
-    } else if value.parse::<std::net::IpAddr>().is_ok() {
-        return network_error(
-            path,
-            field,
-            "requires a full origin for an IP address",
-            "Specify the protocol, for example https://127.0.0.1.",
-        );
     }
-    let host = value
-        .split_once("://")
-        .map_or(value, |(_, rest)| rest)
-        .split(':')
-        .next()
-        .unwrap_or_default()
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
-    if host == "dhttp.net" || host.ends_with(".dhttp.net") || host.ends_with('~') {
-        return network_error(
-            path,
-            field,
+
+    // jade-waz decides validity. Unrecognized diagnostics get a fixed, safe example.
+    let (detail, hint) = match reason {
+        "invalid network scheme" => (
+            "has an invalid scheme",
+            "Use http:// or https:// for an ordinary HTTP origin.",
+        ),
+        "invalid network port" => (
+            "has an invalid port",
+            "Use a decimal port from 1 to 65535, for example http://127.0.0.1:8080.",
+        ),
+        "reserved DHttp domain" => (
             "uses a reserved DHttp name",
             "Use the DHttp identity API for this destination.",
-        );
-    }
-    invalid()
-}
-
-fn invalid_domains(path: &Path) -> Error {
-    network_error(
-        path,
-        "network.domains",
-        "must be the only field in [network] and an array of strings",
-        "Use domains = [] to deny all ordinary HTTP destinations.",
-    )
-}
-
-// Keep the parsed manifest strongly typed. Only inspect raw TOML on a
-// deserialization error, to report an offending index without its value.
-fn network_type_error(path: &Path, source: &str) -> Option<Error> {
-    let doc = toml::from_str::<toml::Table>(source).ok()?;
-    let network = doc.get("network")?;
-    let Some(domains) = network.get("domains").and_then(toml::Value::as_array) else {
-        return Some(invalid_domains(path));
+        ),
+        "network domains cannot be IP addresses" => (
+            "requires a standard IP address in a full HTTP origin",
+            "Include the scheme, for example https://127.0.0.1.",
+        ),
+        _ => (
+            "must be a DNS name or an ordinary HTTP origin",
+            "Declare a DNS name or an origin such as https://api.example.com without credentials, path, query or fragment.",
+        ),
     };
-    domains.iter().position(|item| !item.is_str()).map(|index| {
-        network_error(
-            path,
-            &format!("network.domains[{index}]"),
-            "must be a string",
-            "Quote the DNS name or HTTP origin.",
-        )
-    })
+    network_error(path, field, detail, hint)
 }
 
 fn validate_network(
     path: &Path,
-    network: &mut BTreeMap<String, Vec<String>>,
+    source: &str,
+    network: &Spanned<DeValue<'_>>,
     host: Option<&str>,
-) -> Result<()> {
+) -> Result<Vec<String>> {
     let first = jade_waz::version::release(crate::archive::FIRST_NETWORK_HOST)
         .expect("valid first network host");
     if !host.is_some_and(|req| jade_waz::version::excludes_older_hosts(req, &first)) {
@@ -172,12 +141,31 @@ fn validate_network(
             format!("Set package.pishoo to \">={first}\" or a stricter compatible requirement."),
         ));
     }
-    if network.len() != 1 {
-        return Err(invalid_domains(path));
+    if let Some(table) = network.get_ref().as_table()
+        && let Some(key) = table.keys().find(|key| key.get_ref() != "domains")
+    {
+        let error = network_error(
+            path,
+            "network",
+            "contains an unknown field",
+            "Keep only domains in [network]. Put request URLs in the Lib code.",
+        );
+        return Err(with_location(error, source, key.span().start));
     }
-    let domains = network
-        .get_mut("domains")
-        .ok_or_else(|| invalid_domains(path))?;
+    let entry = network.get_ref().get("domains");
+    let Some(domains) = entry.and_then(|e| e.get_ref().as_array()) else {
+        let error = network_error(
+            path,
+            "network.domains",
+            "must be an array of strings",
+            "Declare origins in domains, or use domains = [] to deny all ordinary HTTP destinations.",
+        );
+        return Err(with_location(
+            error,
+            source,
+            entry.unwrap_or(network).span().start,
+        ));
+    };
     if domains.len() > 100 {
         return Err(network_error(
             path,
@@ -186,21 +174,31 @@ fn validate_network(
             "Remove unused origins.",
         ));
     }
-    let mut seen = HashSet::new();
-    for (index, value) in domains.iter_mut().enumerate() {
+    let mut normalized = Vec::with_capacity(domains.len());
+    for (index, entry) in domains.iter().enumerate() {
         let field = format!("network.domains[{index}]");
-        *value = jade_waz::archive::network_target(value)
-            .map_err(|_| target_error(path, &field, value))?;
-        if !seen.insert(value.as_str()) {
-            return Err(network_error(
+        let locate = |error| with_location(error, source, entry.span().start);
+        let value = entry.get_ref().as_str().ok_or_else(|| {
+            locate(network_error(
+                path,
+                &field,
+                "must be a string",
+                "Quote the DNS name or HTTP origin.",
+            ))
+        })?;
+        let origin = jade_waz::archive::network_target(value)
+            .map_err(|e| locate(target_error(path, &field, value, &e.to_string())))?;
+        if normalized.contains(&origin) {
+            return Err(locate(network_error(
                 path,
                 &field,
                 "duplicates an earlier origin",
                 "Keep each normalized origin only once.",
-            ));
+            )));
         }
+        normalized.push(origin);
     }
-    Ok(())
+    Ok(normalized)
 }
 
 pub(crate) fn read_manifest(path: &Path) -> Result<(PathBuf, Manifest)> {
@@ -213,38 +211,31 @@ pub(crate) fn read_manifest(path: &Path) -> Result<(PathBuf, Manifest)> {
     let source = crate::pack::read_bounded(&path, 1024 * 1024)
         .map_err(|e| Error::new("E_CONFIG_INVALID", e).context(json!({"file":path})))?;
     let source = std::str::from_utf8(&source).map_err(|e| Error::new("E_CONFIG_INVALID", e))?;
-    let mut manifest: Manifest = toml::from_str(source).map_err(|mut e: toml::de::Error| {
-        if let Some(error) = network_type_error(&path, source) {
-            return error;
-        }
-        let mut context = json!({"file":path});
-        if let Some(span) = e.span() {
-            let prefix = &source[..span.start.min(source.len())];
-            context["line"] = (prefix.bytes().filter(|c| *c == b'\n').count() + 1).into();
-            context["column"] = (prefix
-                .rsplit('\n')
-                .next()
-                .unwrap_or_default()
-                .chars()
-                .count()
-                + 1)
-            .into();
-        }
-        // The default TOML display includes the source line, which may hold credentials.
+    let toml_error = |mut e: toml::de::Error| {
+        // Retain the field path but omit the source line.
         e.set_input(None);
-        let reason = e.to_string();
-        let location = match (context["line"].as_u64(), context["column"].as_u64()) {
-            (Some(line), Some(column)) => format!("{}:{line}:{column}", path.display()),
-            _ => path.display().to_string(),
-        };
-        Error::new(
+        let mut error = Error::new(
             "E_CONFIG_INVALID",
-            format!("{location} {}", reason.trim_end()),
+            format!("{}: {}", path.display(), e.to_string().trim_end()),
         )
-        .context(context)
-    })?;
-    if let Some(network) = &mut manifest.network {
-        validate_network(&path, network, manifest.package.pishoo_version.as_deref())?;
+        .context(json!({"file":path}));
+        if let Some(span) = e.span() {
+            error = with_location(error, source, span.start);
+        }
+        error
+    };
+    // Keep network values out of type errors, which can include the original URL.
+    let mut document = DeTable::parse(source).map_err(toml_error)?;
+    let network = document.get_mut().remove("network");
+    let mut manifest =
+        Manifest::deserialize(toml::Deserializer::from(document)).map_err(toml_error)?;
+    if let Some(network) = network {
+        manifest.network_domains = Some(validate_network(
+            &path,
+            source,
+            &network,
+            manifest.package.pishoo_version.as_deref(),
+        )?);
     }
     let path = std::fs::canonicalize(&path)?;
     Ok((path.parent().unwrap().to_path_buf(), manifest))
@@ -263,7 +254,7 @@ pub(crate) fn read(path: &Path) -> Result<(PathBuf, Manifest)> {
                 .context(json!({"file":path})),
         );
     }
-    if manifest.network.is_some() && manifest.backend.is_none() {
+    if manifest.network_domains.is_some() && manifest.backend.is_none() {
         return Err(network_error(
             &path,
             "[network]",
@@ -581,7 +572,7 @@ pub(crate) async fn backend(root: &Path, source: &Path, manifest: &Manifest) -> 
     let path = local_path(root, source)?;
     let source = path.is_dir();
     let file = if source {
-        cargo_build(root, &path, manifest.network.is_some()).await?
+        cargo_build(root, &path, manifest.network_domains.is_some()).await?
     } else {
         path.clone()
     };
