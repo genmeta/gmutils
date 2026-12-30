@@ -182,7 +182,7 @@ async fn build_files(
         None => None,
     };
     let mut backend = match &config.backend {
-        Some(backend) => crate::project::backend(project, backend, &config.package).await?,
+        Some(backend) => crate::project::backend(project, backend, config).await?,
         None => Vec::new(),
     };
     if !backend.is_empty() {

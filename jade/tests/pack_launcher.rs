@@ -16,6 +16,7 @@ fn execute(root: &Path, home: &Path, bin: &Path) -> Output {
         .current_dir(root)
         .env("DHTTP_HOME", home)
         .env("PATH", bin)
+        .env("JADE_NETWORK_ADDRESSING", "explicit")
         .env_remove("WASI_SDK_PATH")
         .env_remove("CC_wasm32_wasip2")
         .env_remove("AR_wasm32_wasip2")
@@ -282,7 +283,7 @@ fn rust_source_embeds_existing_openapi_without_losing_schemas_or_failed_rebuilds
     .unwrap();
     script(
         &bin.join("cargo"),
-        "case \"$1\" in metadata) /bin/cat metadata.json;; build) /bin/cat artifact.json;; *) exit 99;; esac",
+        "case \"$1\" in metadata) /bin/cat metadata.json;; build) test \"$JADE_NETWORK_ADDRESSING\" = legacy || exit 98; /bin/cat artifact.json;; *) exit 99;; esac",
     );
     let mut doc = json!({"openapi":"3.1.0","info":{"title":"Existing API","version":"1.0.0"},
         "paths":{"/upload":{"post":{"operationId":"upload","summary":"Upload",
